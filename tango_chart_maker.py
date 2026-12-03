@@ -50,6 +50,7 @@
                                  예) {"nido-gaucho": {"orchestra": "Carlos Di Sarli", "singer": "Alberto Podestá"}}
                                  추가 날짜(New 표시): 새 곡은 처음 만들 때 "added": "YYYY-MM-DD" 가 저절로 적힌다.
                                    meta.json 에 "added" 를 적어 고칠 수 있다
+                                 곡 종류: {"곡id": {"genre": "vals"}}  tango(기본)·vals·milonga
                                  바리아시온 구간: {"곡id": {"variacion": [["2:24", "2:47"]]}}
                                    → 박자 hard·종합에서 그 구간을 16분 연타로 채운다 (빠른 음 줄기는 분석으로 잘 안 잡힌다)
 
@@ -833,7 +834,8 @@ def check_no_overlap(notes):
 
 # ── 출력 ────────────────────────────────────────────────────
 MODE_NAMES = ("beat", "beat_hard", "musical", "hell", "jump")
-META_KEYS = ("title", "orchestra", "singer", "year", "added")  # meta.json 으로 고칠 수 있는 곡 정보
+META_KEYS = ("title", "orchestra", "singer", "year", "added", "genre")  # meta.json 으로 고칠 수 있는 곡 정보
+GENRES = ("tango", "vals", "milonga")  # 곡 종류. meta.json 에 적은 것만 (음원 태그의 장르는 틀린 게 많다), 없으면 tango
 # meta.json 에 "hell": true 인 곡만 Hell 채보(hell.json)를 만든다. 그 곡은 박자 easy·Hell 만 내놓는다 (박자 hard·종합에는 안 나옴)
 
 
@@ -1070,6 +1072,8 @@ def main():
     songs = sorted(catalog.values(), key=lambda s: ((s.get("orchestra") or "~").lower(), s.get("title", "").lower()))
     for s in songs:
         s.update({k: v for k, v in (meta.get(s["id"]) or {}).items() if k in META_KEYS})
+        if s.get("genre") not in GENRES:
+            s["genre"] = "tango"
     write_json(index_path, {"version": VERSION, "songs": songs})
     print(f"\n완료: {len(songs)}곡 → {index_path}")
     print("songs 폴더를 GitHub 저장소에 올리면 게임에 나옵니다.")

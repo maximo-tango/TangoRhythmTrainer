@@ -46,6 +46,8 @@ h2 small{font-weight:400;color:var(--muted);font-size:12px}
 .empty{padding:18px 14px;color:var(--muted);font-size:14px;text-align:center;margin:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{padding:8px 13px;border-radius:999px;border:1px solid var(--border);background:var(--surface);font-size:14px}
+#genres{margin-bottom:8px}#genres .chip{padding:6px 12px;font-size:13px}#genres .chip:disabled{opacity:.35}#genres .chip small{opacity:.7}
+.song .gn{display:inline-block;margin-left:6px;padding:0 6px;border-radius:999px;border:1px solid currentColor;font-size:10.5px;font-weight:700;vertical-align:2px}.song .gn.vals{color:#2b8bc6}.song .gn.milonga{color:var(--gold-ink,#7d6232)}
 .chip[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:var(--on-primary);font-weight:600}
 .chip:disabled{opacity:.35;cursor:default}
 .mode-desc{font-size:13px;color:var(--muted);margin:10px 2px 0;line-height:1.5}
@@ -112,6 +114,7 @@ input[type=range]{width:100%;accent-color:var(--primary)}
 
  <section id="songSec">
   <h2>곡 <small id="songCount"></small></h2>
+  <div id="genres" class="chips" role="group" aria-label="곡 종류"></div>
   <input id="q" class="search" type="search" placeholder="악단이나 곡 제목으로 찾기" autocomplete="off">
   <div id="songs" class="songs" role="list"><p class="empty">곡 목록을 불러오는 중…</p></div>
  </section>
@@ -238,7 +241,7 @@ async function hostSource(){if(!/^https?:/.test(location.protocol))return null;
   return {names,meta,get:(n,onp)=>fetchBuf('songs/'+encodeURIComponent(n),onp)}}catch(e){return null}}
 /* 새 형식: 곡마다 음원 하나 + 모드별 채보(json) */
 function buildSongsV2(list){const key=s=>fold((s.orchestra||'')+' '+s.title);
- return list.filter(s=>s&&s.id&&s.audio&&s.modes&&!s.hide).map(s=>({id:s.id,orchestra:s.orchestra||'',title:s.title||s.id,singer:s.singer||'',year:s.year||'',
+ return list.filter(s=>s&&s.id&&s.audio&&s.modes&&!s.hide).map(s=>({id:s.id,orchestra:s.orchestra||'',title:s.title||s.id,singer:s.singer||'',year:s.year||'',genre:GENRES.some(g=>g[0]===s.genre)?s.genre:'tango',
   audio:s.audio,added:s.added||'',files:Object.fromEntries(MODES.map(([m])=>[m,s.modes[m]]).filter(x=>x[1])),v2:true}))
   .sort((a,b)=>(!a.orchestra-!b.orchestra)||key(a).localeCompare(key(b)))}
 /* 채보 json: notes = [시작ms, 발(0 왼발 1 오른발), 끝ms(길게 누르는 노트, 아니면 0), 종류, 강박] */
@@ -273,16 +276,23 @@ const bestKey=(id,mode)=>'best.'+id+'|'+mode;
 
 /* 새로 올린 곡: 추가된 지 2주 동안 New (생성기가 index.json 에 added 를 적는다) */
 const NEW_DAYS=14,isNew=s=>{const t=s.added&&Date.parse(s.added+'T00:00:00');return !!t&&Date.now()-t<NEW_DAYS*864e5};
+/* 곡 종류: 생성기가 index.json 의 genre 에 적는다 (없으면 탱고). 탱고가 대부분이라 곡 이름 옆에는 발스·밀롱가만 표시 */
+const GENRES=[['tango','탱고'],['vals','발스'],['milonga','밀롱가']];let genre='all';
+const genreOf=s=>s.genre||'tango',genreTag=s=>{const g=GENRES.find(x=>x[0]===genreOf(s));return g&&g[0]!=='tango'?'<b class="gn '+g[0]+'">'+g[1]+'</b>':''};
+function renderGenres(inMode){$('#genres').innerHTML=[['all','전체'],...GENRES].map(([g,l])=>{const n=g==='all'?inMode.length:inMode.filter(s=>genreOf(s)===g).length;
+ return '<button class="chip" data-g="'+g+'" aria-pressed="'+(g===genre)+'"'+(!n&&g!==genre?' disabled':'')+'>'+l+' <small>'+n+'</small></button>'}).join('')}
+$('#genres').onclick=e=>{const b=e.target.closest('.chip');if(!b||b.disabled)return;genre=b.dataset.g;renderSongs()};
 function renderSongs(){const box=$('#songs'),q=fold($('#q').value);
  // 고른 모드의 채보가 있는 곡만 (Hell 곡은 박자 hard·종합에 안 나오고, Hell 에는 Hell 곡만)
  const inMode=songs.filter(s=>s.files[pick.mode]);
- const list=inMode.filter(s=>!q||fold(songLabel(s)+' '+songSub(s)).includes(q));
+ renderGenres(inMode);
+ const list=inMode.filter(s=>(genre==='all'||genreOf(s)===genre)&&(!q||fold(songLabel(s)+' '+songSub(s)).includes(q)));
  $('#songCount').textContent=inMode.length?inMode.length+'곡':'';
  if(!songs.length){box.innerHTML='<p class="empty">곡 목록이 없어요. 아래 설정에서 내 기기의 채보 파일을 열 수 있어요.</p>';return}
  if(!list.length){box.innerHTML='<p class="empty">찾는 곡이 없어요.</p>';return}
  box.innerHTML=list.map(s=>{const b=store.get(bestKey(s.id,pick.mode),null),sub=songSub(s);
   return '<button class="song" role="listitem" data-id="'+esc(s.id)+'" aria-pressed="'+(s.id===pick.song)+'"><div class="tx"><div class="t">'+
-   (s.orchestra?esc(s.orchestra)+' <span>-</span> ':'')+esc(s.title)+(isNew(s)?'<b class="new">New</b>':'')+'</div>'+(sub?'<div class="a">'+esc(sub)+'</div>':'')+'</div>'+
+   (s.orchestra?esc(s.orchestra)+' <span>-</span> ':'')+esc(s.title)+genreTag(s)+(isNew(s)?'<b class="new">New</b>':'')+'</div>'+(sub?'<div class="a">'+esc(sub)+'</div>':'')+'</div>'+
    (b!=null?'<span class="best">최고 '+b.toFixed(1)+'%</span>':'')+'</button>'}).join('')}
 $('#songs').onclick=e=>{const b=e.target.closest('.song');if(!b)return;pick.song=b.dataset.id;store.set('song',pick.song);
  $('#songs').querySelectorAll('.song').forEach(x=>x.setAttribute('aria-pressed',x===b));renderModes();loadSelected()};
