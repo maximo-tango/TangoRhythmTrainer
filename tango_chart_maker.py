@@ -346,8 +346,26 @@ def pick_phase(times, score, period):
 
 
 # ── 분석 ────────────────────────────────────────────────────
+def gapless_skip(path):
+    """mp3 의 iTunes 무간격 태그(iTunSMPB)에 적힌 인코더 지연(초). 없으면 0.
+    브라우저(Chrome·Safari)는 이 지연만큼 앞을 잘라 재생하는데 librosa(libsndfile)는 자르지 않아,
+    그대로 분석하면 채보가 게임에서 그만큼(보통 528샘플 ≈ 11~12ms) 늦는다 (2026-12 검증: Poema·El Flete·Milonga Compadre).
+    LAME 태그의 지연은 libsndfile 도 자르므로 여기서는 iTunSMPB 만 본다."""
+    if MutagenFile is None or Path(path).suffix.lower() != ".mp3":
+        return 0.0
+    try:
+        f = MutagenFile(str(path))
+        for k, v in (f.tags or {}).items():
+            if "iTunSMPB" in k:
+                parts = str(v).replace("\x00", "").split()
+                return int(parts[1], 16) / f.info.sample_rate
+    except Exception:
+        pass
+    return 0.0
+
+
 def analyze(path):
-    y, _ = librosa.load(str(path), sr=SR, mono=True)
+    y, _ = librosa.load(str(path), sr=SR, mono=True, offset=gapless_skip(path))
     duration = len(y) / SR
     y_h, y_p = librosa.effects.hpss(y)
     onset = robust_norm(librosa.onset.onset_strength(y=y, sr=SR, hop_length=HOP))
