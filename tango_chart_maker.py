@@ -25,7 +25,8 @@
              - 같은 선율이 되풀이되는 마디는 같은 리듬이 되게 서로 맞춘다
              - 난이도(1분당 판정 수 ÷ 100)를 박자 hard 1.50~1.60, 종합 1.60~1.70 에 맞춘다: 실제 어택이 있는
                8분·16분 자리를 먼저 더 딛고, 그래도 모자라면 소리가 약한 8분 → 16분 자리도 채운다
-  모든 모드: 마르카토 박 격자를 박마다 가까운 실제 어택으로 다시 맞추고(루바토에 밀리지 않게),
+  모든 모드: 들리지 않는 자리(250Hz 위 세기가 −30dB 아래, 또는 조용하고 어택도 약한 곳)와 곡 앞뒤 무음에는 노트를 두지 않는다
+             마르카토 박 격자를 박마다 가까운 실제 어택으로 다시 맞추고(루바토에 밀리지 않게),
              노트도 계산한 격자 자리가 아니라 가까운 실제 피아노·반도네온 어택에 붙인다
   musical  종합: 박자 hard 리듬(8분·16분)과 멜로디를 골고루 (MUSICAL_BASE 로 easy 걸음도 가능). 길게 이어지는 멜로디는 '길게 눌렀다 떼는' 노트로
              긴 박자(2박·4박)를 표현한다. 길게 누르는 동안 다른 발은 딛지 않는다(두 발 동시 없음).
@@ -105,6 +106,11 @@ SYNC_REL = 1.00                 # 싱커페이션: 가까운 걸음보다 이만
 SYNC_TIE = 0.55                 # 싱커페이션 뒤 걸음이 (싱커 세기 × 이 값)보다 약하면 붙임줄로 보고 쉰다
 MIN_GAP_MS = 150                # 두 걸음 사이 최소 간격
 SOUND_END_RMS = 0.02  # 곡 끝 판단: 세기(95백분위 대비)가 이보다 작아지면 음악이 끝난 것
+AUDIBLE_RMS = 0.0316            # 들림 규칙 1: 노트 앞 30ms~뒤 120ms 고역 세기(rms_hp) 최대가 이보다 작으면(-30dB) 소리가 없는 자리
+QUIET_RMS = 0.10                # 들림 규칙 2: 앞 50ms~뒤 100ms 고역 세기 평균이 이보다 작으면(-20dB) 조용한 자리
+QUIET_ATTACK_LOUD = 0.02        # 들림 규칙 2: 조용한 자리에서 어택 세기(pb) × 그 자리 최대 세기가 이보다 작으면 뺀다
+SOUND_SMOOTH_S = 0.30           # 곡 시작·끝: 세기를 이 길이(초)로 평균내어 (잡음 한 프레임에 속지 않게)
+HP_HZ = 250                     # 고역 통과 기준(Hz). 저음만 있는 대목은 노트를 두지 않는다
 SNAP_MS = 60                    # 노트를 이 안의 실제 피아노·반도네온 어택에 붙인다 (16분 간격의 30%를 넘지 않게 줄인다)
 SNAP_MIN = 0.20                 # 이보다 약한 어택에는 붙이지 않는다 (GHOST_MIN 과 같게: 남긴 노트는 모두 실제 어택에 붙는다)
 SNAP_NEAR = 0.3                 # 붙일 어택 고르기: 멀수록 세기를 깎는다 (창 끝에서 이만큼)
@@ -205,6 +211,43 @@ def strength_at(env, t, win=0.035):
     a = max(0, int((t - win) * SR / HOP))
     b = min(len(env), int((t + win) * SR / HOP) + 1)
     return float(env[a:b].max()) if b > a else 0.0
+
+
+def hp_rms(y, ref):
+    """250Hz 고역 통과한 소리의 프레임 RMS ÷ ref (ref = 원래 소리 RMS 의 95백분위. 자기 95백분위로 나누지 않는다)"""
+    sos = sps.butter(4, HP_HZ, btype="high", fs=SR, output="sos")
+    hp = librosa.feature.rms(y=sps.sosfiltfilt(sos, y), hop_length=HOP)[0]
+    return hp / (ref + 1e-9)
+
+
+def sound_bounds(rms):
+    """(시작초, 끝초): 원래 세기를 SOUND_SMOOTH_S 로 평균낸 값이 SOUND_END_RMS 를 넘는 첫·마지막 자리"""
+    k = max(1, int(round(SOUND_SMOOTH_S * SR / HOP)))
+    sm = np.convolve(rms, np.ones(k) / k, mode="same")
+    loud = np.where(sm > SOUND_END_RMS)[0]
+    if not len(loud):
+        return 0.0, len(rms) * HOP / SR
+    return loud[0] * HOP / SR, (loud[-1] + 1) * HOP / SR
+
+
+def audible(a, t, melody=False):
+    """시각 t 에 노트를 두어도 실제로 들리는가. 멜로디(melody=True)는 규칙 1과 곡 경계만 본다."""
+    if t < a["sound_start"] - 0.03 or t > a["sound_end"]:
+        return False
+    hp = a["rms_hp"]
+    peak = float(hp[max(0, int((t - 0.03) * SR / HOP)):int((t + 0.12) * SR / HOP) + 1].max(initial=0.0))
+    if peak < AUDIBLE_RMS:
+        return False
+    if melody:
+        return True
+    if mean_at(hp, t - 0.05, t + 0.10) < QUIET_RMS and strength_at(a["pb"], t, 0.025) * peak < QUIET_ATTACK_LOUD:
+        return False
+    return True
+
+
+def keep_audible(a, steps):
+    """steps([(초, ...)]) 중 들리는 자리만"""
+    return [st for st in steps if audible(a, st[0])]
 
 
 def mean_at(env, t0, t1):
@@ -372,26 +415,27 @@ def analyze(path):
     onset = robust_norm(librosa.onset.onset_strength(y=y, sr=SR, hop_length=HOP))
     perc = robust_norm(librosa.onset.onset_strength(y=y_p, sr=SR, hop_length=HOP))
     rms = librosa.feature.rms(y=y, hop_length=HOP)[0]
-    rms = rms / (np.percentile(rms, 95) + 1e-9)
+    rms_ref = np.percentile(rms, 95)
+    rms = rms / (rms_ref + 1e-9)
+    rms_hp = hp_rms(y, rms_ref)
     S = np.abs(librosa.stft(y, n_fft=2048, hop_length=HOP))
     freqs = librosa.fft_frequencies(sr=SR, n_fft=2048)
     bass = robust_norm(S[freqs < 200].sum(axis=0))
     rms_h = librosa.feature.rms(y=y_h, hop_length=HOP)[0]
     rms_p = librosa.feature.rms(y=y_p, hop_length=HOP)[0]
 
-    n = min(len(onset), len(perc), len(rms), len(bass), len(rms_h), len(rms_p))
-    onset, perc, rms, bass, rms_h, rms_p = (a[:n] for a in (onset, perc, rms, bass, rms_h, rms_p))
+    n = min(len(onset), len(perc), len(rms), len(bass), len(rms_h), len(rms_p), len(rms_hp))
+    onset, perc, rms, bass, rms_h, rms_p, rms_hp = (a[:n] for a in (onset, perc, rms, bass, rms_h, rms_p, rms_hp))
     # 걸음 판단에 쓰는 세기: 피아노·반도네온 음역(150~4000Hz) 어택 + 타악 성분
     mel = librosa.feature.melspectrogram(y=y_p, sr=SR, hop_length=HOP, n_mels=96, fmin=150, fmax=4000)
     mid = robust_norm(librosa.onset.onset_strength(S=librosa.power_to_db(mel), sr=SR, hop_length=HOP))
     n = min(n, len(mid))
-    onset, perc, rms, bass, rms_h, rms_p, mid = (x[:n] for x in (onset, perc, rms, bass, rms_h, rms_p, mid))
+    onset, perc, rms, bass, rms_h, rms_p, mid, rms_hp = (x[:n] for x in (onset, perc, rms, bass, rms_h, rms_p, mid, rms_hp))
     hit = 0.3 * onset + 0.3 * perc + 0.4 * mid
     # 박자 hard 의 8분·16분: 피아노·반도네온 어택만 (바이올린·베이스의 활 소리는 뺀 타악 성분)
     pb = robust_norm(0.6 * mid + 0.4 * perc)
     # 음악이 실제로 끝나는 때: 끝의 무음·잡음 꼬리에는 노트를 두지 않는다
-    loud = np.where(rms > SOUND_END_RMS)[0]
-    sound_end = (loud[-1] + 1) * HOP / SR if len(loud) else duration
+    sound_start, sound_end = sound_bounds(rms)
 
     fine, fine_bpm = track_fine_beats(onset, duration)
     fine = refine_beats(fine, pb)
@@ -405,7 +449,9 @@ def analyze(path):
         "y_h": y_h,
         "melody_bands": melody_bands(y_h),
         "duration": duration,
+        "sound_start": sound_start,
         "sound_end": min(duration, sound_end),
+        "rms_hp": rms_hp,
         "hit": hit,
         "pb": pb,
         "rms": rms,
@@ -454,7 +500,7 @@ def beat_steps(a, extras=True):
         # 반박자 (doble tiempo)
         if s50 >= HALF_MIN and s50 >= HALF_REL * (sp + sn) / 2:
             steps.append((p + d * 0.5, "h", False))
-    return thin_steps(snap_steps(steps, a["pb"]))
+    return thin_steps(keep_audible(a, snap_steps(steps, a["pb"])))
 
 
 def thin_steps(steps):
@@ -533,7 +579,8 @@ def hard_bars(a):
                 t = t0 + (t1 - t0) * q / 4
                 times.append(t)
                 inside = 0 <= j < n and (q == 0 or j < n - 1) and t < a["duration"] - 0.2
-                valid.append(inside)
+                # 들림 판정은 붙인 뒤(beat_steps_hard 의 keep_audible)에 한다. 칸 valid 를 낮추면 되풀이 맞춤으로 이웃 마디 리듬형까지 흔들려 들리는 노트가 빠진다
+                valid.append(bool(inside))
                 e = strength_at(pb, t, 0.025) / local if inside else 0.0
                 if q == 0 and quiet:
                     e = 0.0
@@ -615,7 +662,7 @@ def beat_steps_hard(a, bias=0.0):
                 kind = "s" if q == 3 and half in ("x..x", "...x") else "q"
             steps.append((b["times"][k], kind, b["accent"][k]))
     sixteenth = float(np.median(np.diff(a["pulses"]))) / 4
-    return thin_steps(snap_steps(steps, a["pb"], sixteenth))
+    return thin_steps(keep_audible(a, snap_steps(steps, a["pb"], sixteenth)))
 
 
 def attack_rise(a, t):
@@ -655,6 +702,7 @@ def hell_steps(a, base):
         if (i > 0 and t - kept[i - 1] < gap) or (i < len(kept) and kept[i] - t < gap):
             continue
         kept.insert(i, t)
+    kept = [t for t in kept if audible(a, t)]
     fine, bars = a["fine"], a["pulses"][a["bar_phase"]::2]
     steps = []
     for t in kept:
@@ -800,7 +848,7 @@ def musical_steps(a, bias=0.0):
         cs2 = nearest_attack(a["hit"], cs, SNAP_MS / 1000) or cs
         ce2 = nearest_attack(a["hit"], ce, SNAP_MS / 1000) or ce
         snapped.append((cs2, ce2, k) if ce2 - cs2 > beat else (cs, ce, k))
-    chosen = sorted(snapped)
+    chosen = sorted(c for c in snapped if audible(a, c[0], melody=True))  # 붙인 뒤에도 소리 없는 시작은 뺀다 (budget·per_phrase 는 그대로)
 
     out = []
     base = beat_steps_hard(a, bias) if MUSICAL_BASE == "hard" else beat_steps(a, extras=True)
@@ -887,6 +935,9 @@ def tune_level(make, target, lo=-0.5, hi=FILL_FROM + FILL_SPAN + 0.6, steps=16):
             lo = mid
         else:
             hi = mid
+    v = raw_level(best[2])
+    if not lo_t <= v < hi_t + 0.005:
+        print(f"  ! 난이도 목표 밖: {v:.2f} (목표 {lo_t}~{hi_t})")
     return best[2], best[1]
 
 

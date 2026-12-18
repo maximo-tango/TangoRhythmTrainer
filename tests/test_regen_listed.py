@@ -1,0 +1,34 @@
+import hashlib
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+
+
+def md5(b):
+    return hashlib.md5(b).hexdigest()
+
+
+class PickSourcesTest(unittest.TestCase):
+    def test_source_then_fallback_then_missing(self):
+        import regen_listed
+        with tempfile.TemporaryDirectory() as t:
+            src, songs = os.path.join(t, "src"), os.path.join(t, "songs")
+            os.makedirs(os.path.join(src, "sub"))
+            for sid in ("a", "b", "c"):
+                os.makedirs(os.path.join(songs, sid))
+            open(os.path.join(src, "sub", "A.mp3"), "wb").write(b"AAA")
+            open(os.path.join(songs, "b", "audio.mp3"), "wb").write(b"BBB")
+            open(os.path.join(songs, "c", "audio.mp3"), "wb").write(b"other")  # md5 다름
+            lst = [{"id": i, "md5": md5(x)} for i, x in (("a", b"AAA"), ("b", b"BBB"), ("c", b"CCC"))]
+            picked, missing = regen_listed.pick_sources(lst, src, songs)
+            self.assertEqual([(s, fb) for s, _, fb in picked], [("a", False), ("b", True)])
+            self.assertTrue(picked[0][1].endswith("A.mp3"))
+            self.assertTrue(picked[1][1].endswith(os.path.join("b", "audio.mp3")))
+            self.assertEqual(missing, ["c"])
+
+
+if __name__ == "__main__":
+    unittest.main()
