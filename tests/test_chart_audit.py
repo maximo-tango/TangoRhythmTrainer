@@ -22,12 +22,18 @@ class NoteFlagsTest(unittest.TestCase):
         self.assertEqual(chart_audit.note_flags(hp, rms, 1000), (False, False))
         self.assertEqual(chart_audit.note_flags(hp, rms, 3000), (True, True))
 
-    def test_loud_just_after_note_counts_as_audible(self):
+    def test_window_reaches_120ms_ahead_and_only_30ms_back(self):
         import chart_audit
+        # 조용 -> 큰 소리 (2.0초부터): 1950ms 노트는 뒤 120ms 안에 큰 소리가 있어 audible
+        quiet_loud = np.concatenate([np.full(FPS * 2, 0.01), np.full(FPS * 2, 0.2)])
+        self.assertFalse(chart_audit.note_flags(quiet_loud, quiet_loud, 1950)[0])
+        # 2000ms 보다 120ms 넘게 앞(1850ms): 창이 [1820,1970] 이라 큰 소리가 안 닿음 -> inaudible
+        self.assertTrue(chart_audit.note_flags(quiet_loud, quiet_loud, 1850)[0])
+        # 큰 소리 -> 조용 (2.0초에 끝남): 노트가 끝난 지 100ms 뒤(2100ms)면 창 [2070,2220] 에 큰 소리 없음 -> inaudible
         hp, rms = synth()
-        # 2.0초 경계 바로 앞 노트: 뒤 120ms 안에 조용한 구간만 있으면 inaudible, 앞 30ms 안에 큰 소리가 있으면 audible
+        self.assertTrue(chart_audit.note_flags(hp, rms, 2100)[0])
+        # 끝난 지 20ms 뒤(2020ms)는 앞 30ms 안이라 audible
         self.assertFalse(chart_audit.note_flags(hp, rms, 2020)[0])
-        self.assertTrue(chart_audit.note_flags(hp, rms, 2300)[0])
 
 
 if __name__ == "__main__":
