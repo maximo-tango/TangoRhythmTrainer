@@ -578,7 +578,8 @@ def hard_bars(a):
                 t = t0 + (t1 - t0) * q / 4
                 times.append(t)
                 inside = 0 <= j < n and (q == 0 or j < n - 1) and t < a["duration"] - 0.2
-                valid.append(bool(inside and audible(a, t)))  # 소리 없는 칸은 딛지 않는다 (−100 벌점으로 리듬형을 다시 고른다)
+                # 들림 판정은 붙인 뒤(beat_steps_hard 의 keep_audible)에 한다. 칸 valid 를 낮추면 되풀이 맞춤으로 이웃 마디 리듬형까지 흔들려 들리는 노트가 빠진다
+                valid.append(bool(inside))
                 e = strength_at(pb, t, 0.025) / local if inside else 0.0
                 if q == 0 and quiet:
                     e = 0.0
