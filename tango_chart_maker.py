@@ -499,7 +499,7 @@ def beat_steps(a, extras=True):
         # 반박자 (doble tiempo)
         if s50 >= HALF_MIN and s50 >= HALF_REL * (sp + sn) / 2:
             steps.append((p + d * 0.5, "h", False))
-    return thin_steps(snap_steps(steps, a["pb"]))
+    return thin_steps(keep_audible(a, snap_steps(steps, a["pb"])))
 
 
 def thin_steps(steps):
@@ -578,7 +578,7 @@ def hard_bars(a):
                 t = t0 + (t1 - t0) * q / 4
                 times.append(t)
                 inside = 0 <= j < n and (q == 0 or j < n - 1) and t < a["duration"] - 0.2
-                valid.append(inside)
+                valid.append(bool(inside and audible(a, t)))  # 소리 없는 칸은 딛지 않는다 (−100 벌점으로 리듬형을 다시 고른다)
                 e = strength_at(pb, t, 0.025) / local if inside else 0.0
                 if q == 0 and quiet:
                     e = 0.0
@@ -660,7 +660,7 @@ def beat_steps_hard(a, bias=0.0):
                 kind = "s" if q == 3 and half in ("x..x", "...x") else "q"
             steps.append((b["times"][k], kind, b["accent"][k]))
     sixteenth = float(np.median(np.diff(a["pulses"]))) / 4
-    return thin_steps(snap_steps(steps, a["pb"], sixteenth))
+    return thin_steps(keep_audible(a, snap_steps(steps, a["pb"], sixteenth)))
 
 
 def attack_rise(a, t):
@@ -700,6 +700,7 @@ def hell_steps(a, base):
         if (i > 0 and t - kept[i - 1] < gap) or (i < len(kept) and kept[i] - t < gap):
             continue
         kept.insert(i, t)
+    kept = [t for t in kept if audible(a, t)]
     fine, bars = a["fine"], a["pulses"][a["bar_phase"]::2]
     steps = []
     for t in kept:
@@ -845,7 +846,7 @@ def musical_steps(a, bias=0.0):
         cs2 = nearest_attack(a["hit"], cs, SNAP_MS / 1000) or cs
         ce2 = nearest_attack(a["hit"], ce, SNAP_MS / 1000) or ce
         snapped.append((cs2, ce2, k) if ce2 - cs2 > beat else (cs, ce, k))
-    chosen = sorted(snapped)
+    chosen = sorted(c for c in snapped if audible(a, c[0], melody=True))  # 붙인 뒤에도 소리 없는 시작은 뺀다 (budget·per_phrase 는 그대로)
 
     out = []
     base = beat_steps_hard(a, bias) if MUSICAL_BASE == "hard" else beat_steps(a, extras=True)
@@ -932,6 +933,9 @@ def tune_level(make, target, lo=-0.5, hi=FILL_FROM + FILL_SPAN + 0.6, steps=16):
             lo = mid
         else:
             hi = mid
+    v = raw_level(best[2])
+    if not lo_t <= v < hi_t + 0.005:
+        print(f"  ! 난이도 목표 밖: {v:.2f} (목표 {lo_t}~{hi_t})")
     return best[2], best[1]
 
 
