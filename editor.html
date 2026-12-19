@@ -80,6 +80,7 @@ const FPS = 22050 / 256;          // 생성기 SR/HOP (어택 붙이기 프레�
 const SNAP_MIN = 0.20;            // 생성기 SNAP_MIN
 const MATCH_MS = 40;              // 칸 가까이 생성·넣은 노트 찾기 (비교 짝짓기 창과 같게)
 const SLOT_PX = 14;               // 누른 자리에서 칸까지 허용 거리(px), 칸 간격의 0.45 를 넘지 않게
+const FINE_PX = 9.8;              // 가는 칸 간격이 이 이상 보여야 가는 칸 편집(시작 확대의 반 칸 7px 에서 한 번 확대하면 10.5px)
 const MIN_SLOT_PX = 7;            // 칸 간격이 이보다 좁게 보이면 편집하지 않는다(확대 요청)
 const NOTE_PX = 8;                // 누른 자리에서 노트까지 바로 고르는 거리(px)
 const RULER = 26, WAVE = 116, ROW = 30, LANES = ROW * 3 + 12;
@@ -260,7 +261,11 @@ function storeWork() {
 function restoreWork() {
   S.restoredMsg = '';
   const w = loadJSON(workKey()); if (!w) return;
-  if (w.chart_notes !== S.chart.notes.length) { S.restoredMsg = ' · 임시 보관된 편집은 다른 채보(노트 ' + w.chart_notes + '개)로 만든 것이라 쓰지 않았어요'; return; }
+  if (w.chart_notes !== S.chart.notes.length) {
+    S.restoredMsg = ' · 임시 보관된 편집은 다른 채보(노트 ' + w.chart_notes + '개)로 만든 것이라 쓰지 않았어요';
+    if (w.dirty) { saveJSON(workKey() + '.stale', w); S.restoredMsg += '. 내려받지 않은 이전 편집은 ' + workKey() + '.stale 로 보관했어요 — 필요하면 알려 주세요'; }
+    return;
+  }
   S.removed = new Set((w.removed || []).filter(t => S.genFoot.has(t)));
   S.added = new Set(w.added || []);
   S.reviewed = w.reviewed || [];
@@ -282,7 +287,7 @@ function change(fn) {
 /** 이 곡·모드의 편집(뺌·넣음·검토 구간)을 모두 지운다. 되돌리기(Ctrl+Z)로 살릴 수 있다 */
 function resetEdits() {
   if (!S.chart || !(S.removed.size || S.added.size || S.reviewed.length)) return;
-  if (!confirm('이 곡·모드에서 뺀 노트 ' + S.removed.size + '개, 넣은 노트 ' + S.added.size + '개, 검토 구간 ' + S.reviewed.length + '개를 모두 지우고 생성 채보 그대로 돌아갈까요?\n(되돌리기 Ctrl+Z 로 다시 살릴 수 있어요)')) return;
+  if (!confirm('이 곡·모드에서 뺀 노트 ' + S.removed.size + '개, 넣은 노트 ' + S.added.size + '개, 검토 구간 ' + S.reviewed.length + '개를 모두 지우고 생성 채보 그대로 돌아갈까요?\n(되돌리기 Ctrl+Z 로 다시 살릴 수 있어요 — 새로고침하거나 곡·모드를 바꾸기 전까지)')) return;
   change(() => { S.removed.clear(); S.added.clear(); S.reviewed = []; });
   S.sel = null; status('처음으로 돌렸어요. 되돌리기(Ctrl+Z)로 다시 살릴 수 있어요.', 'ok'); redraw();
 }
@@ -303,15 +308,18 @@ function editAt(x) {
   if (slotMs / S.mspp < MIN_SLOT_PX) { status('너무 축소되어 있어 칸을 정확히 고를 수 없어요. 확대해서 누르세요(휠·＋).', 'err'); return; }
   const t = timeAt(x), tol = Math.min(NOTE_PX * S.mspp, MATCH_MS);
   const g1 = nearestIn(S.gen, t), a1 = nearestIn(sortedNums(S.added), t);
-  const hitG = g1 && g1.d <= tol ? g1 : null, hitA = a1 && a1.d <= tol ? a1 : null;
+  const fm = fineMode(), nt = fm ? Math.min(tol, 0.45 * slotMs / 2) : tol;  // 가는 칸에서는 반 칸 안쪽만 노트로 침
+  const hitG = g1 && g1.d <= nt ? g1 : null, hitA = a1 && a1.d <= nt ? a1 : null;
   if (hitG || hitA) { if (hitA && (!hitG || hitA.d < hitG.d)) toggleAdded(hitA.v); else toggleGen(hitG.v); return; }
   if (!S.grid) { status('grid.json 이 없어 빈 칸에 넣을 수 없어요. 있는 노트(●)를 눌러 빼기·되살리기만 돼요.', 'err'); return; }
-  const fine = slotMs / 2 / S.mspp >= MIN_SLOT_PX;  // 가는 칸까지 고를 만큼 확대했나
+  const fine = fineMode();  // 가는 칸까지 고를 만큼 확대했나
   const step = fine ? slotMs / 2 : slotMs;
   const sl = nearestIn(fine ? S.grid.allSlots : S.grid.slots, t, s => s[0]);
   if (!sl || sl.d > Math.min(SLOT_PX * S.mspp, 0.45 * step)) { status('칸에서 너무 멀어요. 박 격자 선 가까이 누르거나 확대하세요.'); return; }
   editSlot(sl.v[0], sl.v[1]);
 }
+/** 가는 칸(반 칸) 편집 모드인가: 반 칸 간격이 충분히 넓게 보일 때만 (editAt·drawGrid 공용) */
+function fineMode() { return slotSpacingMs() / 2 / S.mspp >= FINE_PX; }
 /** 칸 하나의 평균 간격(ms). 격자가 없으면 걸음 박의 16분쯤(110ms)으로 본다 */
 function slotSpacingMs() {
   const sl = S.grid && S.grid.slots;
@@ -320,7 +328,8 @@ function slotSpacingMs() {
 function editSlot(ts, q) {
   // 가는 칸은 옆 칸의 어택으로 끌려가지 않게 붙이기 창을 칸 간격에 맞춰 줄인다
   const snapped = q === 'h' ? snapTime(ts, Math.min(S.grid.snap.win_ms, 0.3 * slotSpacingMs() / 2)) : snapTime(ts);
-  const near = (arr) => { let best = null; for (const c of [ts, snapped]) { const n = nearestIn(arr, c); if (n && n.d <= MATCH_MS && (!best || n.d < best.d)) best = n; } return best; };
+  const nTol = fineMode() ? Math.min(MATCH_MS, 0.45 * slotSpacingMs() / 2) : MATCH_MS;
+  const near = (arr) => { let best = null; for (const c of [ts, snapped]) { const n = nearestIn(arr, c); if (n && n.d <= nTol && (!best || n.d < best.d)) best = n; } return best; };
   const g1 = near(S.gen); if (g1) { toggleGen(g1.v); return; }
   const a1 = near(sortedNums(S.added)); if (a1) { toggleAdded(a1.v); return; }
   change(() => S.added.add(snapped));
@@ -483,7 +492,7 @@ function drawGrid(C, t0, t1, w, h) {
     const [ms, q] = sl[i], x = xAt(ms);
     if (q === 1 || q === 3) { if (slotPx >= 4) vline(x, RULER, h, C.border, 1, 1); }
   }
-  if (slotPx / 2 >= MIN_SLOT_PX) {  // 가는 칸: 확대했을 때만 점선으로
+  if (fineMode()) {  // 가는 칸: 확대했을 때만 점선으로
     g.globalAlpha = 0.9; g.fillStyle = C.muted;
     for (let i = lowerBound(G.half, t0, s => s[0]); i < G.half.length && G.half[i][0] <= t1; i++) {
       const x = Math.round(xAt(G.half[i][0]));
