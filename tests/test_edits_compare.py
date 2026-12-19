@@ -43,6 +43,12 @@ class T(unittest.TestCase):
         self.assertAlmostEqual(r["precision"], 2 / 3)
         self.assertAlmostEqual(r["recall"], 2 / 3)
 
+    def test_half_slot_note_counted_as_h(self):
+        # 두 칸(0, 250) 가운데 125 의 정답은 '가는 칸'(h) 빠짐으로 센다
+        r = ec.compare_one(edits([125], [[0, 200]], 1), notes(), GRID)
+        self.assertEqual(r["missing"], 1)
+        self.assertEqual(r["by_q"]["h"]["missing"], 1)
+
     def test_chart_mismatch_warns(self):
         r = ec.compare_one(edits([0], [[0, 600]], 99), notes(0), GRID)
         self.assertTrue(r["warn"])

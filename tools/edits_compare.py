@@ -29,7 +29,13 @@ def _q_of(t, grid):
     slots = (grid or {}).get("slots")
     if not slots:
         return "?"
-    return min(slots, key=lambda s: abs(s[0] - t))[1]
+    best = min(slots, key=lambda s: abs(s[0] - t))
+    gaps = sorted(b[0] - a[0] for a, b in zip(slots, slots[1:]))
+    med = gaps[len(gaps) // 2] if gaps else 0
+    # 두 칸 사이 가운데쯤(가장 가까운 칸에서 칸 간격의 1/4 넘게 떨어짐)이면 편집 화면의 '가는 칸'
+    if med and abs(best[0] - t) > med / 4:
+        return "h"
+    return best[1]
 
 
 def _ratio(a, b):
