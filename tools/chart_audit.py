@@ -199,7 +199,8 @@ def main(argv=None):
     ap.add_argument("--compare", metavar="OTHER_SONGS_DIR", help="이 폴더(새)와 견줄 예전 폴더")
     ap.add_argument("--only", help="곡 id 쉼표 목록")
     ap.add_argument("--strict", action="store_true",
-                    help="생성기 들림 판정(규칙 1·2)으로도 다시 본다. 곡마다 분석을 다시 해서 느리다 (새 폴더만)")
+                    help="생성기 들림 판정(규칙 1·2)으로도 다시 본다. 곡마다 분석을 다시 해서 느리다 (새 폴더만). "
+                         "생성기는 어택 정밀 보정(-35~+10ms) 전에 판정하므로 몇 개는 여기서만 걸릴 수 있다")
     args = ap.parse_args(argv)
     only = set(args.only.split(",")) if args.only else None
     res = audit_dir(args.songs_dir, only, strict=args.strict)

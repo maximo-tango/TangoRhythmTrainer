@@ -124,7 +124,7 @@ def main(argv=None):
             if fb:  # 생성기가 곡 폴더의 audio 를 자기 자신에게 복사하지 않도록 임시 폴더로 복사.
                 # 이름은 원래 source 로 (생성기가 index.json 의 source 를 이 파일 이름으로 다시 적는다)
                 os.makedirs(os.path.join(tmp, sid), exist_ok=True)
-                q = os.path.join(tmp, sid, source.get(sid) or sid + os.path.splitext(p)[1])
+                q = os.path.join(tmp, sid, os.path.basename(source.get(sid) or "") or sid + os.path.splitext(p)[1])
                 shutil.copy2(p, q)
                 p = q
             files.append(p)

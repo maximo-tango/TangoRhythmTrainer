@@ -1043,7 +1043,9 @@ def process(path, out_dir, meta, catalog, seen, skip_existing):
     shutil.copyfile(path, song_dir / audio_name)
     # Hell 곡은 박자 easy·Hell 만 (박자 hard·종합 순위에는 나오지 않게).
     # 리듬 점프는 박자 hard 채보로 만드는데, 리듬 매니아 박자 hard 목록에 안 나오게 같은 채보를 jump 이름으로 둔다
-    charts = {"beat": beat, "hell": hell, "jump": beat_hard} if hell else {"beat": beat, "beat_hard": beat_hard, "musical": musical}
+    if is_hell and not hell:
+        raise RuntimeError("Hell 채보가 비었음 (들리는 어택이 없음)")
+    charts = {"beat": beat, "hell": hell, "jump": beat_hard} if is_hell else {"beat": beat, "beat_hard": beat_hard, "musical": musical}
     for mode in MODE_NAMES:
         if mode not in charts:
             (song_dir / f"{mode}.json").unlink(missing_ok=True)
