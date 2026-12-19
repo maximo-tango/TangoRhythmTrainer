@@ -57,7 +57,7 @@ kbd{display:inline-block;min-width:1.6em;padding:0 .35em;border:1px solid var(--
  <div class="grp"><button id="loop" aria-pressed="false" title="L">구간 반복</button><button id="tick" aria-pressed="true" title="C">노트 소리</button><button id="follow" aria-pressed="true" title="F">따라가기</button></div>
  <div class="grp"><small>확대</small><button id="zout" title="-">－</button><button id="zin" title="+">＋</button><button id="zfit">전체</button></div>
  <div class="grp"><button id="markRev" disabled title="R">이 구간 검토함</button><button id="unRev" disabled title="Shift+R">검토 해제</button></div>
- <div class="grp"><button id="undo" disabled title="Ctrl+Z">되돌리기</button><button id="redo" disabled title="Ctrl+Y">다시</button></div>
+ <div class="grp"><button id="undo" disabled title="Ctrl+Z">되돌리기</button><button id="redo" disabled title="Ctrl+Y">다시</button><button id="reset" disabled title="이 곡·모드의 뺌·넣음·검토 구간을 모두 지움">처음으로</button></div>
 </div>
 <div id="status"></div>
 <div id="box"><canvas id="cv"></canvas></div>
@@ -67,7 +67,7 @@ kbd{display:inline-block;min-width:1.6em;padding:0 .35em;border:1px solid var(--
   <li>아래 노트 줄(왼발·넣음·오른발)에서 <b>칸 가까이 누르기</b>: 생성 노트(●)가 있으면 빼기(✕)↔되살리기, 없으면 넣기(＋)↔취소. 넣은 노트는 가까운 실제 어택에 붙어요. 많이 확대하면 칸 사이에 <b>가는 칸</b>(점선)이 생겨 그 사이에도 넣을 수 있어요.</li>
   <li>맨 위 시간 줄을 <b>끌거나</b>, 아무 곳이나 <kbd>Shift</kbd>+끌기: 구간 고르기 → <kbd>R</kbd> 이 구간 검토함, <kbd>Shift</kbd>+<kbd>R</kbd> 해제, <kbd>Esc</kbd> 고르기 취소.</li>
   <li>파형·시간 줄 누르기: 그 자리로 이동. 끌기: 옆으로 넘기기. 휠: 확대·축소(<kbd>Shift</kbd>+휠은 옆으로).</li>
-  <li><kbd>Space</kbd> 재생·멈춤, <kbd>←</kbd><kbd>→</kbd> 1초(<kbd>Shift</kbd> 5초), <kbd>L</kbd> 구간 반복, <kbd>C</kbd> 노트 소리, <kbd>F</kbd> 따라가기, <kbd>=</kbd> 확대·<kbd>-</kbd> 축소, <kbd>Ctrl</kbd>+<kbd>Z</kbd> 되돌리기, <kbd>Ctrl</kbd>+<kbd>S</kbd> 내려받기.</li>
+  <li><kbd>Space</kbd> 재생·멈춤, <kbd>←</kbd><kbd>→</kbd> 1초(<kbd>Shift</kbd> 5초), <kbd>L</kbd> 구간 반복, <kbd>C</kbd> 노트 소리, <kbd>F</kbd> 따라가기, <kbd>=</kbd> 확대·<kbd>-</kbd> 축소, <kbd>Ctrl</kbd>+<kbd>Z</kbd> 되돌리기, <b>처음으로</b> 버튼은 이 곡·모드의 편집을 모두 지움, <kbd>Ctrl</kbd>+<kbd>S</kbd> 내려받기.</li>
   <li>내려받는 파일에는 <b>검토함으로 표시한 구간 안</b>의 노트만 들어가요. 편집 중인 내용은 이 브라우저에 곡·모드별로 임시 보관돼요.</li>
  </ul></div>
 </div>
@@ -278,6 +278,13 @@ function change(fn) {
   if (snapshot() === before) return;
   S.undo.push(before); if (S.undo.length > 500) S.undo.shift(); S.redo = [];
   afterChange();
+}
+/** 이 곡·모드의 편집(뺌·넣음·검토 구간)을 모두 지운다. 되돌리기(Ctrl+Z)로 살릴 수 있다 */
+function resetEdits() {
+  if (!S.chart || !(S.removed.size || S.added.size || S.reviewed.length)) return;
+  if (!confirm('이 곡·모드에서 뺀 노트 ' + S.removed.size + '개, 넣은 노트 ' + S.added.size + '개, 검토 구간 ' + S.reviewed.length + '개를 모두 지우고 생성 채보 그대로 돌아갈까요?\n(되돌리기 Ctrl+Z 로 다시 살릴 수 있어요)')) return;
+  change(() => { S.removed.clear(); S.added.clear(); S.reviewed = []; });
+  S.sel = null; status('처음으로 돌렸어요. 되돌리기(Ctrl+Z)로 다시 살릴 수 있어요.', 'ok'); redraw();
 }
 function afterChange() { S.dirty = true; rebuildFinal(); storeWork(); updateUI(); redraw(); }
 function undo() { if (!S.undo.length) return; S.redo.push(snapshot()); applySnap(S.undo.pop()); afterChange(); status('되돌렸어요'); }
@@ -615,6 +622,7 @@ function updateUI() {
   $('play').disabled = !audio.src; $('save').disabled = !ready;
   $('save').textContent = '고친 파일 내려받기' + (S.dirty ? ' •' : '');
   $('undo').disabled = !S.undo.length; $('redo').disabled = !S.redo.length;
+  $('reset').disabled = !(S.chart && (S.removed.size || S.added.size || S.reviewed.length));
   $('markRev').disabled = !S.sel; $('unRev').disabled = !S.sel || !S.reviewed.length;
   const ul = $('ranges'); ul.innerHTML = '';
   let tot = 0;
@@ -652,7 +660,7 @@ function init() {
     openSong();
   });
   $('save').onclick = saveFile; $('play').onclick = togglePlay;
-  $('undo').onclick = undo; $('redo').onclick = redoIt;
+  $('undo').onclick = undo; $('redo').onclick = redoIt; $('reset').onclick = resetEdits;
   $('markRev').onclick = markReviewed; $('unRev').onclick = () => unmarkReviewed();
   for (const n of ['loop', 'tick', 'follow']) $(n).onclick = () => toggleBtn(n);
   document.querySelectorAll('[data-rate]').forEach(b => b.onclick = () => { setRate(+b.dataset.rate); saveJSON(LS + 'prefs', {loop: S.loop, tick: S.tick, follow: S.follow, rate: S.rate}); });
