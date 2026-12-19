@@ -79,7 +79,8 @@ kbd{display:inline-block;min-width:1.6em;padding:0 .35em;border:1px solid var(--
 const FPS = 22050 / 256;          // 생성기 SR/HOP (어택 붙이기 프레임)
 const SNAP_MIN = 0.20;            // 생성기 SNAP_MIN
 const MATCH_MS = 40;              // 칸 가까이 생성·넣은 노트 찾기 (비교 짝짓기 창과 같게)
-const SLOT_PX = 14;               // 누른 자리에서 칸까지 허용 거리(px)
+const SLOT_PX = 14;               // 누른 자리에서 칸까지 허용 거리(px), 칸 간격의 0.45 를 넘지 않게
+const MIN_SLOT_PX = 7;            // 칸 간격이 이보다 좁게 보이면 편집하지 않는다(확대 요청)
 const NOTE_PX = 8;                // 누른 자리에서 노트까지 바로 고르는 거리(px)
 const RULER = 26, WAVE = 116, ROW = 30, LANES = ROW * 3 + 12;
 const MODE_NAMES = {beat: '박자 easy', beat_hard: '박자 hard', musical: '종합', hell: 'Hell', jump: '점프'};
@@ -180,8 +181,9 @@ async function openSong() {
     setChart(chart);
     restoreWork();
     if (!sameAudio) {
-      S.grid = await fetchGrid(base + 'grid.json');
+      const grid = await fetchGrid(base + 'grid.json');
       if (seq !== S.loadSeq) return;
+      S.grid = grid;
       await loadAudio('songs/' + s.audio.split('/').map(encodeURIComponent).join('/'), seq);
       if (seq !== S.loadSeq) return;
     }
@@ -222,6 +224,7 @@ async function loadAudio(url, seq) {
   status('파형 만드는 중…');
   const ctx = getCtx();
   const ab = await new Promise((ok, no) => ctx.decodeAudioData(buf.slice(0), ok, no));
+  if (seq !== S.loadSeq) return;   // 디코딩 중에 곡을 바꿨으면 버린다
   makePeaks(ab);
   S.durMs = Math.max(ab.duration * 1000, S.durMs);
 }
@@ -280,14 +283,21 @@ function toggleAdded(t) { change(() => S.added.delete(t)); status('넣기 취소
 /** 누른 x 자리 편집: 노트를 바로 누르면 그 노트, 아니면 가까운 칸 */
 function editAt(x) {
   if (!S.chart) return;
+  const slotMs = slotSpacingMs();
+  if (slotMs / S.mspp < MIN_SLOT_PX) { status('너무 축소되어 있어 칸을 정확히 고를 수 없어요. 확대해서 누르세요(휠·＋).', 'err'); return; }
   const t = timeAt(x), tol = Math.min(NOTE_PX * S.mspp, MATCH_MS);
   const g1 = nearestIn(S.gen, t), a1 = nearestIn(sortedNums(S.added), t);
   const hitG = g1 && g1.d <= tol ? g1 : null, hitA = a1 && a1.d <= tol ? a1 : null;
   if (hitG || hitA) { if (hitA && (!hitG || hitA.d < hitG.d)) toggleAdded(hitA.v); else toggleGen(hitG.v); return; }
   if (!S.grid) { status('grid.json 이 없어 빈 칸에 넣을 수 없어요. 있는 노트(●)를 눌러 빼기·되살리기만 돼요.', 'err'); return; }
   const sl = nearestIn(S.grid.slots, t, s => s[0]);
-  if (!sl || sl.d > SLOT_PX * S.mspp) { status('칸에서 너무 멀어요. 박 격자 선 가까이 누르거나 확대하세요.'); return; }
+  if (!sl || sl.d > Math.min(SLOT_PX * S.mspp, 0.45 * slotMs)) { status('칸에서 너무 멀어요. 박 격자 선 가까이 누르거나 확대하세요.'); return; }
   editSlot(sl.v[0], sl.v[1]);
+}
+/** 칸 하나의 평균 간격(ms). 격자가 없으면 걸음 박의 16분쯤(110ms)으로 본다 */
+function slotSpacingMs() {
+  const sl = S.grid && S.grid.slots;
+  return sl && sl.length > 1 ? (sl[sl.length - 1][0] - sl[0][0]) / (sl.length - 1) : 110;
 }
 function editSlot(ts, q) {
   const snapped = snapTime(ts);
@@ -349,7 +359,9 @@ function saveFile() {
   const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
   S.dirty = false; storeWork(); updateUI();
-  status('내려받음: ' + name + ' (노트 ' + ed.notes.length + ' · 뺌 ' + ed.removed.length + ' · 넣음 ' + ed.added.length + ')', 'ok');
+  const outside = [...S.removed, ...S.added].filter(t => !inReviewed(t)).length;
+  status('내려받음: ' + name + ' (노트 ' + ed.notes.length + ' · 뺌 ' + ed.removed.length + ' · 넣음 ' + ed.added.length + ')'
+    + (outside ? ' · 검토 구간 밖의 편집 ' + outside + '개는 파일에 넣지 않았어요(이 브라우저에는 남아 있어요)' : ''), outside ? '' : 'ok');
 }
 
 /* ===== 재생 ===== */
@@ -542,6 +554,7 @@ function onWheel(e) {
 function onKey(e) {
   const tag = (e.target.tagName || '').toLowerCase();
   if ((tag === 'input' || tag === 'select') && e.key !== 'Escape') return;
+  if (tag === 'button' && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); e.target.blur(); }  // 버튼이 한 번 더 눌리지 않게
   const k = e.key, ctrl = e.ctrlKey || e.metaKey;
   if (ctrl && (k === 'z' || k === 'Z')) { e.preventDefault(); e.shiftKey ? redoIt() : undo(); return; }
   if (ctrl && (k === 'y' || k === 'Y')) { e.preventDefault(); redoIt(); return; }
@@ -619,6 +632,8 @@ function init() {
   cv.addEventListener('pointerup', onUp); cv.addEventListener('pointercancel', () => { S.drag = null; });
   cv.addEventListener('wheel', onWheel, {passive: false});
   document.addEventListener('keydown', onKey);
+  document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('button'); if (b) b.blur(); });
+  for (const id of ['song', 'mode']) $(id).addEventListener('change', () => $(id).blur());
   window.addEventListener('resize', () => { clampView(); redraw(); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', redraw);
   window.addEventListener('beforeunload', e => { if (S.dirty) { e.preventDefault(); e.returnValue = ''; } });
