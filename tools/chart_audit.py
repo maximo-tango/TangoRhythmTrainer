@@ -54,7 +54,8 @@ def envelopes(audio_path):
     import scipy.signal as sps
     try:
         skip = _gen().gapless_skip(audio_path)
-    except Exception:
+    except Exception as e:
+        print(f"  ! {audio_path}: 무간격 지연을 읽지 못해 0으로 둠 ({e})", file=sys.stderr)
         skip = 0.0
     y, _ = librosa.load(audio_path, sr=SR, mono=True, offset=skip)
     raw = librosa.feature.rms(y=y, hop_length=HOP)[0]
@@ -79,8 +80,14 @@ def _audio_of(d):
     return next((os.path.join(d, f) for f in sorted(os.listdir(d)) if f.startswith("audio")), None)
 
 
-def audit_dir(songs_dir, only=None, log=print):
-    """{song_id: {mode: {notes, inaudible, quiet, quiet_pct, level, inaudible_ts}}}"""
+def strict_rejects(a, notes, gen):
+    """생성기의 들림 판정(규칙 1·2, 곡 시작·끝)으로 다시 볼 때 걸리는 노트 시각(ms). 멜로디(m)는 규칙 1만."""
+    return [n[0] for n in notes if not gen.audible(a, n[0] / 1000, melody=(n[3] == "m"))]
+
+
+def audit_dir(songs_dir, only=None, log=print, strict=False):
+    """{song_id: {mode: {notes, inaudible, quiet, quiet_pct, level, inaudible_ts[, strict, strict_ts]}}}
+    inaudible 은 규칙 1만 잰다. strict=True 면 생성기 analyze 로 규칙 2까지 다시 본다 (곡마다 수십 초)."""
     gen = _gen()
     out = {}
     for sid in sorted(os.listdir(songs_dir)):
@@ -91,6 +98,7 @@ def audit_dir(songs_dir, only=None, log=print):
         if not audio:
             continue
         rms, hp = cached_envelopes(audio)
+        ana = gen.analyze(audio) if strict else None
         for m in MODES:
             p = os.path.join(d, m + ".json")
             if not os.path.exists(p):
@@ -111,7 +119,11 @@ def audit_dir(songs_dir, only=None, log=print):
                 "level": gen.chart_level(notes), "inaudible_ts": ts[:8],
             }
             r = out[sid][m]
-            log(f"{sid:50s} {m:10s} {r['notes']:4d}  inaudible {ina:3d}  quiet {r['quiet_pct']:5.1f}%  lv {r['level']:.2f}", )
+            if ana is not None:
+                st = strict_rejects(ana, notes, gen)
+                r["strict"], r["strict_ts"] = len(st), st[:8]
+            log(f"{sid:50s} {m:10s} {r['notes']:4d}  inaudible {ina:3d}  quiet {r['quiet_pct']:5.1f}%  lv {r['level']:.2f}"
+                + (f"  strict {r['strict']:3d}" if ana is not None else ""))
     return out
 
 
@@ -121,8 +133,9 @@ def totals(res, log=print):
         rs = [v[m] for v in res.values() if m in v]
         if rs:
             n = sum(r["notes"] for r in rs)
+            strict = f" strict {sum(r['strict'] for r in rs):5d}" if all("strict" in r for r in rs) else ""
             log(f"{m:10s} songs {len(rs):3d} notes {n:6d} inaudible {sum(r['inaudible'] for r in rs):5d} "
-                f"quiet {sum(r['quiet'] for r in rs) / n * 100:5.1f}%")
+                f"quiet {sum(r['quiet'] for r in rs) / max(n, 1) * 100:5.1f}%{strict}")
 
 
 def out_of_target(res, gen=None):
@@ -134,7 +147,7 @@ def out_of_target(res, gen=None):
             if m not in modes:
                 continue
             lv = modes[m]["level"]
-            if lv > hi + 0.005:
+            if lv > hi + 0.005:  # tune_level 의 keep() 과 같은 여유 (반올림 경계)
                 rows.append((sid, m, lv, "above", lo, hi))
             elif lv < lo:
                 rows.append((sid, m, lv, "below", lo, hi))
@@ -185,9 +198,12 @@ def main(argv=None):
     ap.add_argument("--json", help="결과를 JSON 으로 저장")
     ap.add_argument("--compare", metavar="OTHER_SONGS_DIR", help="이 폴더(새)와 견줄 예전 폴더")
     ap.add_argument("--only", help="곡 id 쉼표 목록")
+    ap.add_argument("--strict", action="store_true",
+                    help="생성기 들림 판정(규칙 1·2)으로도 다시 본다. 곡마다 분석을 다시 해서 느리다 (새 폴더만). "
+                         "생성기는 어택 정밀 보정(-35~+10ms) 전에 판정하므로 몇 개는 여기서만 걸릴 수 있다")
     args = ap.parse_args(argv)
     only = set(args.only.split(",")) if args.only else None
-    res = audit_dir(args.songs_dir, only)
+    res = audit_dir(args.songs_dir, only, strict=args.strict)
     totals(res)
     summary = None
     if args.compare:

@@ -33,18 +33,21 @@ def file_md5(p):
 
 def pick_sources(songs, src_dir=SRC, songs_dir=SONGS):
     """곡 목록 → [(id, 음원 경로, 대체 여부)] 와 못 찾은 id 목록.
-    음원/ 에서 md5 가 같은 파일을 먼저 찾고, 없으면 songs/<id>/audio.* 가 같은 md5 일 때 그 파일(대체)."""
+    음원/ 에서 md5 가 같은 파일을 먼저 찾고, 없으면 songs/<id>/audio.* 가 같은 md5 일 때 그 파일(대체).
+    같은 md5 파일이 여럿이면 index.json 의 source 와 이름이 같은 것을 고른다 (생성기가 source 를 파일 이름으로 다시 적으므로)."""
     by_md5 = {}
     for dp, _, fs in os.walk(src_dir):
         for name in sorted(fs):
             if os.path.splitext(name)[1].lower() in AUDIO_EXT:
                 p = os.path.join(dp, name)
-                by_md5.setdefault(file_md5(p), p)
+                by_md5.setdefault(file_md5(p), []).append(p)
     picked, missing = [], []
     for s in songs:
         md5 = s.get("md5")
         if md5 and md5 in by_md5:
-            picked.append((s["id"], by_md5[md5], False))
+            cands = by_md5[md5]
+            same = [c for c in cands if os.path.basename(c) == s.get("source")]
+            picked.append((s["id"], (same or cands)[0], False))
             continue
         d = os.path.join(songs_dir, s["id"])
         fb = None
@@ -116,9 +119,12 @@ def main(argv=None):
     tmp = tempfile.mkdtemp(prefix="regen_")
     try:
         files = []
+        source = {s["id"]: s.get("source") for s in songs}
         for sid, p, fb in picked:
-            if fb:  # 생성기가 곡 폴더의 audio 를 자기 자신에게 복사하지 않도록 임시 폴더로 복사
-                q = os.path.join(tmp, sid + os.path.splitext(p)[1])
+            if fb:  # 생성기가 곡 폴더의 audio 를 자기 자신에게 복사하지 않도록 임시 폴더로 복사.
+                # 이름은 원래 source 로 (생성기가 index.json 의 source 를 이 파일 이름으로 다시 적는다)
+                os.makedirs(os.path.join(tmp, sid), exist_ok=True)
+                q = os.path.join(tmp, sid, os.path.basename(source.get(sid) or "") or sid + os.path.splitext(p)[1])
                 shutil.copy2(p, q)
                 p = q
             files.append(p)
