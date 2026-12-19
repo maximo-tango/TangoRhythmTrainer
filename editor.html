@@ -188,7 +188,7 @@ async function openSong() {
       if (seq !== S.loadSeq) return;
     }
     if (!S.grid) setNotice('이 곡에는 아직 grid.json(박 격자·어택)이 없어요. 칸에 노트 넣기는 생성기로 이 곡을 다시 만든 뒤에 돼요. 지금은 있는 노트를 누르면 빼기·되살리기만 할 수 있어요.');
-    if (!sameAudio) zoomFit();
+    if (!sameAudio) zoomEditable();
     status(s.title + ' · ' + (MODE_NAMES[mode] || mode) + ' · 생성 노트 ' + S.chart.notes.length + '개' + (S.restoredMsg || ''), 'ok');
   } catch (e) { if (seq === S.loadSeq) status('읽기 실패: ' + e.message, 'err'); }
   updateUI(); redraw();
@@ -416,6 +416,9 @@ function zoom(f, x) {
   S.mspp = Math.max(0.5, Math.min(S.mspp * f, Math.max(1, S.durMs / Math.max(200, cv.clientWidth))));
   S.view0 = t - x * S.mspp; clampView(); redraw();
 }
+function zoomEditable() {  // 처음 열 때: 칸 간격이 넉넉히(약 14px) 보이게, 곡 처음부터
+  S.mspp = Math.max(1, slotSpacingMs() / (MIN_SLOT_PX * 2)); S.view0 = 0; redraw();
+}
 function zoomFit() { S.mspp = Math.max(1, S.durMs / Math.max(200, cv.clientWidth)); S.view0 = 0; redraw(); }
 
 /* ===== 그리기 ===== */
@@ -492,7 +495,12 @@ function mark(kind, x, y, color) {
   g.strokeStyle = color; g.fillStyle = color; g.lineWidth = 2;
   if (kind === 'dot') { g.beginPath(); g.arc(x, y, 5.5, 0, Math.PI * 2); g.fill(); return; }
   g.beginPath();
-  if (kind === 'x') { g.moveTo(x - 5, y - 5); g.lineTo(x + 5, y + 5); g.moveTo(x + 5, y - 5); g.lineTo(x - 5, y + 5); }
+  if (kind === 'add') {  // 넣은 노트: 크게 눈에 띄게 (초록 원 + 흰 십자)
+    g.arc(x, y, 9, 0, Math.PI * 2); g.fill();
+    g.strokeStyle = '#fff'; g.lineWidth = 2.5; g.beginPath();
+    g.moveTo(x - 5, y); g.lineTo(x + 5, y); g.moveTo(x, y - 5); g.lineTo(x, y + 5); g.stroke(); return;
+  }
+  if (kind === 'x') { g.lineWidth = 3; g.moveTo(x - 7, y - 7); g.lineTo(x + 7, y + 7); g.moveTo(x + 7, y - 7); g.lineTo(x - 7, y + 7); }
   else { g.moveTo(x - 6, y); g.lineTo(x + 6, y); g.moveTo(x, y - 6); g.lineTo(x, y + 6); }
   g.stroke();
 }
@@ -506,7 +514,11 @@ function drawLanes(C, t0, t1, w) {
     if (S.removed.has(t)) { g.globalAlpha = 0.25; mark('dot', x, y, col); g.globalAlpha = 1; mark('x', x, y, C.bad); }
     else mark('dot', x, y, col);
   }
-  for (const t of S.added) if (t >= t0 - pad && t <= t1 + pad) mark('+', xAt(t), rowY(1), C.ok);
+  for (const t of S.added) if (t >= t0 - pad && t <= t1 + pad) {
+    const x = xAt(t);  // 넣은 자리를 노트 줄 전체에 세로 띠로도 표시
+    g.globalAlpha = 0.18; g.fillStyle = C.ok; g.fillRect(x - 3, rowY(0) - ROW / 2, 6, ROW * 3); g.globalAlpha = 1;
+    mark('add', x, rowY(1), C.ok);
+  }
   g.font = '11px sans-serif'; const labels = ['왼발', '넣음', '오른발'];
   for (let r = 0; r < 3; r++) { g.globalAlpha = 0.85; g.fillStyle = C.surface; g.fillRect(0, rowY(r) - 8, 38, 16); g.globalAlpha = 1; g.fillStyle = C.muted; g.fillText(labels[r], 4, rowY(r) + 4); }
 }
