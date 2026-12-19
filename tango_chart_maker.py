@@ -984,6 +984,31 @@ def parse_ranges(items):
     return out
 
 
+def grid_data(a):
+    """편집 화면·비교 도구용 격자: 박·칸·어택 봉우리 (시각은 정수 ms)"""
+    ms = lambda t: int(round(float(t) * 1000))
+    pulses, pb = a["pulses"], a["pb"]
+    n = len(pulses)
+    d_med = float(np.median(np.diff(pulses)))
+    slots = []
+    for j in range(n):
+        t0 = pulses[j]
+        t1 = pulses[j + 1] if j + 1 < n else pulses[-1] + d_med
+        for q in range(4 if j < n - 1 else 1):  # hard_bars 와 같은 식, 마지막 걸음 박은 q=0 만
+            slots.append([ms(t0 + (t1 - t0) * q / 4), q])
+    fps = SR / HOP
+    attacks = []
+    for k in range(SNAP_PEAK, len(pb) - SNAP_PEAK):
+        e = pb[k]
+        if e >= SNAP_MIN and e >= pb[k - SNAP_PEAK:k + SNAP_PEAK + 1].max():
+            attacks.append([ms(k / fps), round(float(e), 2)])
+    win_ms = int(round(min(SNAP_MS, 0.3 * d_med / 4 * 1000)))
+    return {"version": 1, "type": "grid",
+            "fine": [ms(t) for t in a["fine"]], "pulses": [ms(t) for t in pulses],
+            "bar_phase": int(a["bar_phase"]), "slots": slots, "attacks": attacks,
+            "snap": {"win_ms": win_ms, "near": SNAP_NEAR}}
+
+
 def process(path, out_dir, meta, catalog, seen, skip_existing):
     digest = file_md5(path)
     if digest in seen:
@@ -1051,6 +1076,7 @@ def process(path, out_dir, meta, catalog, seen, skip_existing):
             (song_dir / f"{mode}.json").unlink(missing_ok=True)
     for mode, notes in charts.items():
         write_json(song_dir / f"{mode}.json", {"version": VERSION, "mode": mode, "bpm": round(a["bpm"], 1), "notes": notes})
+    write_json(song_dir / "grid.json", grid_data(a))
     kinds = {k3: sum(1 for x in beat if x[3] == k3) for k3 in ("p", "h", "s")}
     hk = {k3: sum(1 for x in beat_hard if x[3] == k3) for k3 in ("p", "h", "q", "s")}
     # 처음 목록에 들어온 곡은 추가 날짜를 적는다 (게임이 2주 동안 New 로 보여 준다)
