@@ -29,6 +29,18 @@ class PickSourcesTest(unittest.TestCase):
             self.assertTrue(picked[1][1].endswith(os.path.join("b", "audio.mp3")))
             self.assertEqual(missing, ["c"])
 
+    def test_same_md5_prefers_recorded_source_name(self):
+        import regen_listed
+        with tempfile.TemporaryDirectory() as t:
+            src, songs = os.path.join(t, "src"), os.path.join(t, "songs")
+            os.makedirs(src)
+            os.makedirs(songs)
+            for name in ("01 copy.mp3", "Real Name.mp3"):  # 같은 음원이 이름만 달리 두 개
+                open(os.path.join(src, name), "wb").write(b"SAME")
+            lst = [{"id": "x", "md5": md5(b"SAME"), "source": "Real Name.mp3"}]
+            picked, _ = regen_listed.pick_sources(lst, src, songs)
+            self.assertEqual(os.path.basename(picked[0][1]), "Real Name.mp3")
+
 
 if __name__ == "__main__":
     unittest.main()

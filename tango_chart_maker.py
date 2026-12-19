@@ -694,6 +694,8 @@ def hell_steps(a, base):
                 t2 = refine_time(a, t)
                 if t2 != t:  # 커지는 비탈을 찾은 어택만
                     cand.append((r, t2))
+    # 들리지 않는 후보는 간격 정리 전에 뺀다 (센 잡음 후보가 들리는 이웃의 자리를 막지 않게)
+    cand = [c for c in cand if audible(a, c[1])]
     cand.sort(reverse=True)
     gap = HELL_GAP_MS / 1000
     kept = []
@@ -702,7 +704,6 @@ def hell_steps(a, base):
         if (i > 0 and t - kept[i - 1] < gap) or (i < len(kept) and kept[i] - t < gap):
             continue
         kept.insert(i, t)
-    kept = [t for t in kept if audible(a, t)]
     fine, bars = a["fine"], a["pulses"][a["bar_phase"]::2]
     steps = []
     for t in kept:
@@ -856,6 +857,8 @@ def musical_steps(a, bias=0.0):
         # 길게 누르는 동안(시작~끝)은 다른 발을 딛지 않는다. 끝나는 박에서 다음 걸음
         near_end = [ce for cs, ce, _ in chosen if abs(st[0] - ce) < 0.08]
         if near_end:  # 길게 누른 노트가 끝나는 박: 끝나는 순간에 맞춰 다음 발
+            if not audible(a, near_end[0]):
+                continue  # 옮긴 자리가 들리지 않으면 이 걸음은 딛지 않는다
             st = (near_end[0],) + tuple(st[1:])
         elif any(cs - MIN_GAP_MS / 1000 < st[0] < ce + MIN_GAP_MS / 1000 for cs, ce, _ in chosen):
             continue
@@ -907,7 +910,7 @@ def raw_level(notes):
     return n * 600 / (max(max(x[0], x[2]) for x in notes) + 1500)
 
 
-def tune_level(make, target, lo=-0.5, hi=FILL_FROM + FILL_SPAN + 0.6, steps=16):
+def tune_level(make, target, lo=-0.5, hi=FILL_FROM + FILL_SPAN + 0.6, steps=16, name=""):
     """make(bias) → 노트. 난이도가 target(낮음, 높음) 안(가운데에 가깝게)이 되는 bias 를 찾는다.
     bias 를 올리면 실제 어택이 있는 8분·16분 자리를 먼저 더 딛고, 그래도 모자라면 소리가 약한 자리도 채운다.
     끝까지 올려도 못 미치면 가장 높은 값으로 둔다."""
@@ -937,7 +940,7 @@ def tune_level(make, target, lo=-0.5, hi=FILL_FROM + FILL_SPAN + 0.6, steps=16):
             hi = mid
     v = raw_level(best[2])
     if not lo_t <= v < hi_t + 0.005:
-        print(f"  ! 난이도 목표 밖: {v:.2f} (목표 {lo_t}~{hi_t})")
+        print(f"  ! 난이도 목표 밖{f' ({name})' if name else ''}: {chart_level(best[2]):.2f} (목표 {lo_t:.2f}~{hi_t:.2f})")
     return best[2], best[1]
 
 
@@ -1013,7 +1016,9 @@ def process(path, out_dir, meta, catalog, seen, skip_existing):
     a["variacion"] = parse_ranges((meta.get(sid) or {}).get("variacion"))
     end = a["sound_end"]
     beat = refine_notes(to_notes(cut_tail(beat_steps(a), end)), a)
-    beat_hard, hard_bias = tune_level(lambda b: to_notes(cut_tail(beat_steps_hard(a, b), end)), LEVEL_TARGET["beat_hard"])
+    is_hell = bool((meta.get(sid) or {}).get("hell"))
+    beat_hard, hard_bias = tune_level(lambda b: to_notes(cut_tail(beat_steps_hard(a, b), end)), LEVEL_TARGET["beat_hard"],
+                                      name="jump" if is_hell else "beat_hard")
     beat_hard = refine_notes(beat_hard, a)
     mus = {}
 
@@ -1021,14 +1026,17 @@ def process(path, out_dir, meta, catalog, seen, skip_existing):
         mus[b] = musical_steps(a, b)
         return to_notes(cut_tail(mus[b][0], end))
 
-    musical, mus_bias = tune_level(make_musical, LEVEL_TARGET["musical"])
-    musical = refine_notes(musical, a)
-    _, melody_s, holds = mus[mus_bias]
+    if is_hell:  # Hell 곡은 종합 채보를 내놓지 않으니 만들지 않는다
+        musical, mus_bias, melody_s, holds = [], 0.0, 0.0, {2: 0, 4: 0}
+    else:
+        musical, mus_bias = tune_level(make_musical, LEVEL_TARGET["musical"], name="musical")
+        musical = refine_notes(musical, a)
+        _, melody_s, holds = mus[mus_bias]
     check_no_overlap(beat)
     check_no_overlap(beat_hard)
     check_no_overlap(musical)
     hell = None
-    if (meta.get(sid) or {}).get("hell"):
+    if is_hell:
         hell = to_notes(cut_tail(hell_steps(a, beat_hard), end))  # hell_steps 가 이미 어택 정밀 보정을 한다
         check_no_overlap(hell)
     song_dir.mkdir(parents=True, exist_ok=True)  # 분석이 된 곡만 폴더를 만든다
@@ -1061,8 +1069,9 @@ def process(path, out_dir, meta, catalog, seen, skip_existing):
     print(
         f"  {sid}: 걸음 {a['bpm']:.0f}/분 · 박자 easy {len(beat)}개(기본 {kinds['p']}·반박자 {kinds['h']}·싱커 {kinds['s']})"
         f" · hard {len(beat_hard)}개(8분 {hk['h']}·16분 {hk['q']}·싱커 {hk['s']})"
-        f" · 종합 {len(musical)}개(길게 2박 {holds[2]}·4박 {holds[4]}, {melody_s:.0f}초)"
-        f" · 난이도 hard {chart_level(beat_hard)}({hard_bias:+.2f}) 종합 {chart_level(musical)}({mus_bias:+.2f})"
+        + ("" if is_hell else f" · 종합 {len(musical)}개(길게 2박 {holds[2]}·4박 {holds[4]}, {melody_s:.0f}초)")
+        + f" · 난이도 hard {chart_level(beat_hard)}({hard_bias:+.2f})"
+        + ("" if is_hell else f" 종합 {chart_level(musical)}({mus_bias:+.2f})")
         + (f" · Hell {len(hell)}개 난이도 {chart_level(hell)}" if hell else "")
         + f" · {time.time() - t0:.0f}초"
     )
