@@ -48,5 +48,22 @@
   "anibal-troilo-el-bulin-de-la-calle-ayacucho": { "orchestra": "Aníbal Troilo", "title": "El Bulín de la Calle Ayacucho", "singer": "Francisco Fiorentino", "year": "1941" },
   "anibal-troilo-melancolico": { "orchestra": "Aníbal Troilo", "title": "Melancólico" },
   "miguel-calo-azabache": { "orchestra": "Miguel Caló", "title": "Azabache", "singer": "Raúl Berón", "year": "1942", "genre": "milonga" },
-  "miguel-calo-corazon-no-le-hagas-caso": { "orchestra": "Miguel Caló", "title": "Corazón no le hagas caso", "singer": "Raúl Berón", "year": "1942" }
+  "miguel-calo-corazon-no-le-hagas-caso": { "orchestra": "Miguel Caló", "title": "Corazón no le hagas caso", "singer": "Raúl Berón", "year": "1942" },
+  "osvaldo-pugliese-yuyo-verde-a-tango": { "title": "Yuyo Verde", "singer": "Alberto Morán", "year": "" },
+  "carlos-di-sarli-necesito-olvidar": { "singer": "Roberto Rufino", "year": "" },
+  "anibal-troilo-pajaro-ciego": { "title": "Pájaro Ciego", "singer": "Francisco Fiorentino", "year": "1941" },
+  "angel-d-agostino-agua-florida": { "singer": "Ángel Vargas" },
+  "miguel-calo-dos-fracasos": { "singer": "Alberto Podestá" },
+  "miguel-calo-marion": { "title": "Marión", "singer": "Raúl Iriarte", "year": "" },
+  "juan-d-arienzo-dime-mi-amor": { "singer": "Héctor Mauré" },
+  "anibal-troilo-cordon-de-oro": { "title": "Cordón de Oro" },
+  "angel-d-agostino-el-yacare": { "title": "El Yacaré" },
+  "carlos-di-sarli-adios-te-vas": { "title": "Adiós, Te Vas" },
+  "juan-d-arienzo-tierrita": { "year": "" },
+  "juan-d-arienzo-jueves": { "year": "" },
+  "juan-d-arienzo-nueve-de-julio": { "year": "" },
+  "juan-d-arienzo-infamia": { "year": "" },
+  "juan-d-arienzo-yapeyu": { "year": "" },
+  "juan-d-arienzo-el-internado": { "year": "" },
+  "osvaldo-pugliese-gente-amiga": { "year": "" }
 }
