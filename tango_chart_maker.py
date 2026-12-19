@@ -23,8 +23,8 @@
                (4분, 8분, 16분 연타, 싱코파, 3-3-2, 하바네라, 아라스트레…). 칸마다 따로 정하지 않아
                말이 되는 리듬만 나온다
              - 같은 선율이 되풀이되는 마디는 같은 리듬이 되게 서로 맞춘다
-             - 난이도(1분당 판정 수 ÷ 100)를 박자 hard 1.50~1.60, 종합 1.60~1.70 에 맞춘다: 실제 어택이 있는
-               8분·16분 자리를 먼저 더 딛고, 그래도 모자라면 소리가 약한 8분 → 16분 자리도 채운다
+             - 난이도는 맞추지 않는다(2026-12-20 운영자 결정): 곡마다 음악에 따라 노트 수가 달라진다.
+               8분·16분 칸을 딛는 문턱은 모든 곡에 같은 값(DENSITY_BIAS)
   모든 모드: 들리지 않는 자리(250Hz 위 세기가 −30dB 아래, 또는 조용하고 어택도 약한 곳)와 곡 앞뒤 무음에는 노트를 두지 않는다
              마르카토 박 격자를 박마다 가까운 실제 어택으로 다시 맞추고(루바토에 밀리지 않게),
              노트도 계산한 격자 자리가 아니라 가까운 실제 피아노·반도네온 어택에 붙인다
@@ -123,7 +123,7 @@ REFINE_MIN_GAP_MS = 40          # 어택 정밀 보정: 옮긴 뒤 앞 노트와
 REFINE_MIN_RISE = 0.03          # 어택 정밀 보정: 커지는 빠르기가 곡의 센 어택(99백분위)의 이 비율보다 작으면 (소리가 거의 없는 자리) 옮기지 않는다
 BEAT_SNAP_MS = 70               # 마르카토 박 격자를 이 안의 실제 어택으로 다시 맞춘다 (루바토·박 추적의 늦음 바로잡기)
 LEVEL_MAX = 5.0                 # 난이도 상한 (공홈 rhythm-engine chartLevel·DB _rhythm_level 과 같게). 실제 채보는 넘지 않고(Hell 최고 4.06), 조작한 기록만 막는다
-LEVEL_TARGET = {"beat_hard": (1.50, 1.60), "musical": (1.60, 1.70)}  # 난이도 목표 (가운데를 노린다)
+DENSITY_BIAS = {"beat_hard": 0.0, "musical": 0.0}  # 8분·16분 칸을 딛는 문턱 낮추기(0 = SLOT_COST 그대로). 곡마다 난이도를 맞추지 않는다 (2026-12-20)
 FILL_FROM = 0.9                 # bias 가 이보다 크면 소리가 약한 8분·16분 자리도 채운다 (어택만으로 목표에 못 미치는 곡)
 FILL_SPAN = 0.3                 # FILL_FROM 부터 이만큼 올리면 소리 없는 자리까지 다 채운다
 MELODY_MIN_S = 0.45             # 멜로디 노트 최소 길이(초)
@@ -902,48 +902,6 @@ def chart_level(notes):
     return int(v * 100 + 0.5 + 1e-9) / 100  # 자바스크립트 Math.round 와 같게 (반올림)
 
 
-def raw_level(notes):
-    """chart_level 의 자르기·반올림 전 값 (난이도 맞추기 탐색용)"""
-    if not notes:
-        return 0.0
-    n = len(notes) + sum(1 for x in notes if x[2] > x[0])
-    return n * 600 / (max(max(x[0], x[2]) for x in notes) + 1500)
-
-
-def tune_level(make, target, lo=-0.5, hi=FILL_FROM + FILL_SPAN + 0.6, steps=16, name=""):
-    """make(bias) → 노트. 난이도가 target(낮음, 높음) 안(가운데에 가깝게)이 되는 bias 를 찾는다.
-    bias 를 올리면 실제 어택이 있는 8분·16분 자리를 먼저 더 딛고, 그래도 모자라면 소리가 약한 자리도 채운다.
-    끝까지 올려도 못 미치면 가장 높은 값으로 둔다."""
-    lo_t, hi_t = target
-    aim = (lo_t + hi_t) / 2
-    best = None
-
-    def keep(bias, notes):
-        nonlocal best
-        v = raw_level(notes)
-        inside = lo_t <= v < hi_t + 0.005
-        key = (inside, -abs(v - aim) if inside else (v if v < lo_t else -v))
-        if best is None or key > best[0]:
-            best = (key, bias, notes)
-        return v
-
-    if lo_t <= keep(0.0, n0 := make(0.0)) < hi_t:
-        return n0, 0.0
-    for _ in range(steps):
-        mid = (lo + hi) / 2
-        v = keep(mid, make(mid))
-        if lo_t <= v < hi_t and abs(v - aim) < 0.02:
-            break
-        if v < aim:
-            lo = mid
-        else:
-            hi = mid
-    v = raw_level(best[2])
-    if not lo_t <= v < hi_t + 0.005:
-        print(f"  ! 난이도 목표 밖{f' ({name})' if name else ''}: {chart_level(best[2]):.2f} (목표 {lo_t:.2f}~{hi_t:.2f})")
-    return best[2], best[1]
-
-
 def read_levels(song_dir):
     out = {}
     for m in MODE_NAMES:
@@ -1042,21 +1000,15 @@ def process(path, out_dir, meta, catalog, seen, skip_existing):
     end = a["sound_end"]
     beat = refine_notes(to_notes(cut_tail(beat_steps(a), end)), a)
     is_hell = bool((meta.get(sid) or {}).get("hell"))
-    beat_hard, hard_bias = tune_level(lambda b: to_notes(cut_tail(beat_steps_hard(a, b), end)), LEVEL_TARGET["beat_hard"],
-                                      name="jump" if is_hell else "beat_hard")
-    beat_hard = refine_notes(beat_hard, a)
-    mus = {}
-
-    def make_musical(b):
-        mus[b] = musical_steps(a, b)
-        return to_notes(cut_tail(mus[b][0], end))
+    hard_bias = DENSITY_BIAS["beat_hard"]
+    beat_hard = refine_notes(to_notes(cut_tail(beat_steps_hard(a, hard_bias), end)), a)
 
     if is_hell:  # Hell 곡은 종합 채보를 내놓지 않으니 만들지 않는다
         musical, mus_bias, melody_s, holds = [], 0.0, 0.0, {2: 0, 4: 0}
     else:
-        musical, mus_bias = tune_level(make_musical, LEVEL_TARGET["musical"], name="musical")
-        musical = refine_notes(musical, a)
-        _, melody_s, holds = mus[mus_bias]
+        mus_bias = DENSITY_BIAS["musical"]
+        steps, melody_s, holds = musical_steps(a, mus_bias)
+        musical = refine_notes(to_notes(cut_tail(steps, end)), a)
     check_no_overlap(beat)
     check_no_overlap(beat_hard)
     check_no_overlap(musical)
