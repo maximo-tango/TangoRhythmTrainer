@@ -28,7 +28,7 @@ _ROOT = os.path.dirname(_here)
 
 
 def _gen():
-    """생성기(tango_chart_maker)를 늦게 불러온다. chart_level·LEVEL_TARGET·gapless_skip 의 기준."""
+    """생성기(tango_chart_maker)를 늦게 불러온다. chart_level·gapless_skip 의 기준."""
     if _ROOT not in sys.path:
         sys.path.insert(0, _ROOT)
     import tango_chart_maker
@@ -139,11 +139,11 @@ def totals(res, log=print):
 
 
 def out_of_target(res, gen=None):
-    """난이도 목표 밖 곡: (id, mode, level, 'above'|'below', lo, hi)"""
+    """난이도 목표 밖 곡: (id, mode, level, 'above'|'below', lo, hi). 생성기에 목표가 없으면(2026-12-20부터) 빈 목록"""
     gen = gen or _gen()
     rows = []
     for sid, modes in res.items():
-        for m, (lo, hi) in gen.LEVEL_TARGET.items():
+        for m, (lo, hi) in getattr(gen, "LEVEL_TARGET", {}).items():
             if m not in modes:
                 continue
             lv = modes[m]["level"]
