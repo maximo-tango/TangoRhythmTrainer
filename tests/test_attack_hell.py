@@ -6,7 +6,7 @@ from unittest import mock
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from attack_helpers import PF, frame_ms, g, hell_analysis, random_hell_case
+from attack_helpers import FF, PF, frame_ms, g, hell_analysis, random_hell_case
 import attack_oracle_b as B
 
 PEAKS = {50: 0.9, 80: 0.9, 110: 0.9, 140: 0.9}      # 프레임 50·110 은 박자 hard 노트, 80·140 은 Hell 에만 있는 봉우리
@@ -71,6 +71,10 @@ class HellNotesAttackTest(unittest.TestCase):
         # 한 번 되돌린 뒤에 새로 가까워진 쌍은 다음 바퀴에서: 918·990 → 907·1255, 그러면 830 과 907 이 77ms
         self.assertEqual(self.gap_case(830, 990), ([559, 907, 1255, 1614], ["old(gap85)", "old(gap85)", "old(gap85)", "fallback"]))
 
+    def test_85ms_rule_for_a_pair_swapped_by_more_than_85ms(self):
+        # 1010 과 918: 뒤 − 앞 = −92ms. 차이의 크기가 아니라 뒤 − 앞으로 견준다
+        self.assertEqual(self.gap_case(1010, 1266), ([559, 907, 1266, 1614], ["old(gap85)", "old(gap85)", "base", "fallback"]))
+
     def test_85ms_rule_uses_integer_ms(self):
         a = hell_analysis({6202: 0.9, 6211: 0.9}, n_pb=6400)
         legacy, _ = hard_charts(a, frames=(6202, 6211))
@@ -90,6 +94,29 @@ class HellNotesAttackTest(unittest.TestCase):
         legacy, jump = hard_charts(a)
         notes, _, today = g.hell_notes_attack(a, legacy, jump, 1.255)   # 셋째 노트의 옛 시각이 1.2554초
         self.assertEqual(([n[0] for n in notes], [n[0] for n in today]), ([569, 918], [559, 907]))
+
+    def test_candidate_exactly_at_the_music_end_is_cut(self):
+        a = hell_analysis(PEAKS, end=(8 * 140 - 15) / FF)            # 140번 봉우리의 옛 시각과 비트까지 같은 음악 끝
+        legacy, jump = hard_charts(a)
+        notes, _, today = g.hell_notes_attack(a, legacy, jump, a["sound_end"])
+        self.assertEqual(([n[0] for n in notes], [n[0] for n in today]), ([569, 918, 1266], [559, 907, 1255]))
+        self.assertEqual(today, g.to_notes(g.cut_tail(g.legacy_hell_steps(a, legacy), a["sound_end"])))
+
+    def thresholds(self, peaks, bump, frames=()):
+        a = hell_analysis(peaks, bump=bump)
+        pre = [[frame_ms(k), i % 2, 0, "p", 0] for i, k in enumerate(frames)]
+        legacy, jump = g.legacy_refine_notes(pre, a), g.refine_notes_attack(pre, a)[0]
+        got = g.hell_notes_attack(a, legacy, jump, a["sound_end"])
+        self.assertEqual(got[2], g.to_notes(g.cut_tail(g.legacy_hell_steps(a, legacy), a["sound_end"])))
+        return [n[0] for n in got[0]]
+
+    def test_thresholds_are_inclusive(self):
+        self.assertEqual(self.thresholds({80: 0.9}, bump=g.HELL_RISE), [918])               # 오름이 정확히 HELL_RISE
+        self.assertEqual(self.thresholds({80: 0.9}, bump=0.079), [])
+        self.assertEqual(self.thresholds({80: g.HELL_MIN}, bump=3.0), [918])                # pb 가 정확히 HELL_MIN
+        self.assertEqual(self.thresholds({80: 0.149}, bump=3.0), [])
+        self.assertEqual(self.thresholds({50: 0.1}, bump=g.HELL_BASE_RISE, frames=(50,)), [569])   # 박자 hard 노트, 오름이 정확히 HELL_BASE_RISE
+        self.assertEqual(self.thresholds({50: 0.1}, bump=0.049, frames=(50,)), [])
 
     def test_kinds_outside_the_beat_grid(self):
         a = hell_analysis(PEAKS, fine=[1.0, 1.5])                    # 첫 박보다 앞의 노트 둘, 마지막 박보다 뒤의 노트 하나
@@ -118,6 +145,40 @@ class HellNotesAttackTest(unittest.TestCase):
         self.assertGreater(n_notes, 3000)
         for lab in ("base", "old(gap85)", "attack", "far", "near", "fallback"):
             self.assertIn(lab, seen)
+
+
+class LegacyUnchangedTest(unittest.TestCase):
+    """옛 계산은 이름만 바뀌었다. 값은 고치기 전 생성기의 refine_time·attack_rise·refine_notes 로 낸 것이다"""
+
+    def slope(self, points, n=4000):
+        s = np.zeros(n)
+        for k, v in points.items():
+            s[k] = v
+        return {"fine_slope": s}
+
+    def test_refine_time_branches(self):                             # t = 1.0 의 창은 664 ~ 695칸
+        f = g.legacy_refine_time
+        self.assertEqual(f(self.slope({680: 1.0}), 1.0), 680 / FF)           # 창 안의 봉우리 → 0.98685
+        self.assertEqual(f(self.slope({664: 1.0}), 1.0), 1.0)                # 창의 앞 끝은 봉우리가 아니다
+        self.assertEqual(f(self.slope({695: 1.0}), 1.0), 1.0)                # 창의 뒤 끝도
+        self.assertEqual(f(self.slope({665: 1.0}), 1.0), 665 / FF)
+        self.assertEqual(f(self.slope({694: 1.0}), 1.0), 694 / FF)
+        self.assertEqual(f(self.slope({664: 1.0, 680: 0.9}), 1.0), 1.0)      # 끝이 더 세면 안쪽 봉우리로도 가지 않는다
+        self.assertEqual(f(self.slope({696: 1.0, 680: 0.5}), 1.0), 680 / FF)  # 창 밖은 보지 않는다
+        self.assertEqual(f(self.slope({680: 0.029}), 1.0), 1.0)              # REFINE_MIN_RISE 0.03 미만
+        self.assertEqual(f(self.slope({680: 0.03}), 1.0), 680 / FF)
+        self.assertEqual(f(self.slope({3: 1.0}), 0.001), 3 / FF)
+        self.assertEqual(f({"fine_slope": np.ones(2)}, 0.001), 0.001)        # 창이 3칸보다 좁다
+
+    def test_attack_rise(self):
+        self.assertEqual([g.attack_rise(self.slope(p), 1.0) for p in ({664: 1.0}, {695: 1.0}, {696: 1.0, 680: 0.5}, {})], [1.0, 1.0, 0.5, 0.0])
+
+    def test_refine_notes(self):
+        a = self.slope({680: 1.0, 700: 1.0, 1100: 1.0})                      # 987ms, 1016ms, 1596ms
+        f = g.legacy_refine_notes
+        self.assertEqual(f([[1000, 0, 0, "p", 0], [1030, 1, 0, "p", 0]], a), [[987, 0, 0, "p", 0], [1030, 1, 0, "p", 0]])       # 40ms 안으로 붙으면 그대로
+        self.assertEqual(f([[1000, 0, 1020, "m", 0], [1600, 1, 0, "p", 0]], a), [[1000, 0, 1020, "m", 0], [1596, 1, 0, "p", 0]])  # 길이 40ms 미만이면 그대로
+        self.assertEqual(f([[1000, 0, 1610, "m", 0], [1600, 1, 0, "p", 0]], a), [[987, 0, 1596, "m", 0], [1596, 1, 0, "p", 0]])   # 끝은 다음 노트 시작에서
 
 
 if __name__ == "__main__":

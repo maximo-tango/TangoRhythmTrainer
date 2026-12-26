@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -55,6 +56,7 @@ class AttackFramePeakTest(unittest.TestCase):
     def test_frame_index_is_rounded_not_truncated(self):
         self.assertEqual(self.peak({21: 0.5}, t=20.6 / PF), 21)
         self.assertEqual(self.peak({20: 0.5}, t=20.4 / PF), 20)
+        self.assertEqual(self.peak({21: 0.16, 23: 0.9}, t=20.6 / PF), 21)   # 반올림이면 21번(자기 프레임의 약한 혹), 버림이면 20번이라 봉우리가 없다
 
     def test_ends_of_pb(self):
         pb = pb_with(60, {0: 0.9, 59: 0.9, 2: 0.9, 57: 0.9})
@@ -63,6 +65,17 @@ class AttackFramePeakTest(unittest.TestCase):
         self.assertIsNone(g.attack_frame_peak(pb, 1 / PF))        # 옆 봉우리는 앞뒤 3프레임이 다 있는 곳(3 ~ 56)에서만
         self.assertIsNone(g.attack_frame_peak(pb, 58 / PF))
         self.assertEqual(g.attack_frame_peak(pb, 2 / PF), 2 / PF)  # 자기 프레임 봉우리는 1 ~ 58 에서
+
+    def test_peak_picking_does_not_follow_the_hell_constants(self):
+        with mock.patch.object(g, "HELL_MIN", 0.9), mock.patch.object(g, "HELL_PEAK", 0):   # 값이 같아도 따로 둔 상수다
+            self.assertEqual(self.peak({20: 0.15}), 20)
+            self.assertEqual(self.peak({22: 0.20}), 22)
+
+    def test_peak_picking_follows_the_generator_snap_constants(self):
+        with mock.patch.object(g, "SNAP_MIN", 0.5):                # 옆 봉우리는 생성기의 SNAP_MIN·SNAP_PEAK 를 그대로 쓴다
+            self.assertEqual((self.peak({22: 0.4}), self.peak({22: 0.5})), (None, 22))
+        with mock.patch.object(g, "SNAP_PEAK", 5):
+            self.assertEqual((self.peak({21: 0.25, 26: 0.3}), self.peak({21: 0.25, 27: 0.3})), (None, 21))
 
 
 class AttackLocateTest(unittest.TestCase):
@@ -104,6 +117,18 @@ class AttackLocateTest(unittest.TestCase):
 
     def test_window_narrower_than_three_steps(self):
         self.assertIsNone(g.attack_locate(self.ctx(40), 0.004))
+
+    def test_window_past_the_end_of_the_curve(self):
+        ctx = curve_ctx(ramp(), pb_with(100, {86: 0.9}))             # 세기 곡선은 600칸(0.871초)뿐인데 봉우리는 0.998초
+        self.assertIsNone(g.attack_locate(ctx, 1.0))
+        x, lab = g.attack_time(ctx, 86 / PF)
+        self.assertEqual((ms(x), lab), (987, "fallback"))
+
+    def test_answer_exactly_on_a_limit_is_attack(self):
+        ctx = self.ctx(40)
+        for before_ms in (g.ATTACK_BAND_FAR_MS, g.ATTACK_BAND_NEAR_MS):   # 한도와 똑같은 답은 한도 안이다
+            with mock.patch.object(g, "attack_locate", lambda ctx, T, d=before_ms: T - d / 1000):
+                self.assertEqual(g.attack_time(ctx, 40 / PF)[1], "attack")
 
     def test_largest_step_not_positive_is_no_rise(self):
         ctx = curve_ctx(10 - 0.001 * np.arange(600), np.zeros(3), ref=-1.0)

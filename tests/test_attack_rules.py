@@ -34,6 +34,12 @@ class CheckedTest(unittest.TestCase):
             self.assertEqual((round(x, 9), lab), (0.989, "far>plain"))
             self.assertEqual(g.attack_checked(flat_analysis(300, start=1.025), 1.0, False), (1.0, "far>frame"))
 
+    def test_audible_sees_the_unrounded_time(self):
+        with mock.patch.object(g, "attack_time", fake_times({1200: (-0.0396, "far")})):   # 새 시각 1.1604초, ms 로는 1160
+            self.assertEqual(g.attack_checked(flat_analysis(300, end=1.1602), 1.2, False), (1.2, "far>frame"))
+            x, lab = g.attack_checked(flat_analysis(300, start=1.1902), 1.2, False)       # 들림 경계 1.1602초
+            self.assertEqual((round(x, 9), lab), (1.1604, "far"))
+
     def test_gap_levels(self):
         fake = fake_times({1200: (-0.040, "far")})
         with mock.patch.object(g, "attack_time", fake):
@@ -103,6 +109,13 @@ class RefineNotesAttackTest(unittest.TestCase):
         self.assertEqual((out[0], labs[0]), ([1000, 0, 1030, "m", 0], ("gap>frame", "gap>frame")))
         g.final_check(out, False, frame, "시험")
 
+    def test_hold_end_is_checked_as_melody_whatever_the_kind(self):
+        table = {1000: (0.0, "attack"), 1400: (-0.010, "far"), 1600: (0.0, "attack")}
+        with mock.patch.object(g, "attack_time", fake_times(table)):   # 조용하고 어택 없는 곳: 멜로디로 볼 때만 들린다
+            out, labs = g.refine_notes_attack([[1000, 0, 1400, "p", 0], [1600, 1, 0, "p", 0]], flat_analysis(300, hp=0.05))
+        self.assertEqual(out, [[1000, 0, 1390, "p", 0], [1600, 1, 0, "p", 0]])
+        self.assertEqual(labs, [("attack>frame", "far"), ("attack>frame", "")])
+
     def test_empty_chart_and_single_note(self):
         a = flat_analysis(300, attack=curve_ctx(ramp(), np.zeros(300)))
         self.assertEqual(g.refine_notes_attack([], a), ([], []))
@@ -153,6 +166,16 @@ class FinalCheckTest(unittest.TestCase):
             g.final_check([[0, 0, 0, "m", 0], [389, 1, 0, "p", 1]], False, frame)
         with self.assertRaises(ValueError):
             g.final_check([[5, 0, 11, "m", 0], [389, 1, 450, "p", 1]], False, frame)
+
+    def test_hold_of_exactly_40ms_at_frame_level_is_not_exempt(self):
+        notes = [[1000, 0, 1039, "m", 0], [1200, 1, 0, "p", 0]]
+        with self.assertRaises(ValueError):
+            g.final_check(notes, False, [[1000, 0, 1040, "m", 0], [1200, 1, 0, "p", 0]])
+        g.final_check(notes, False, [[1000, 0, 1039, "m", 0], [1200, 1, 0, "p", 0]])
+
+    def test_hell_chart_is_checked_for_same_foot_too(self):
+        with self.assertRaises(RuntimeError):
+            g.final_check([[1000, 0, 0, "p", 0], [1200, 0, 0, "p", 0]], True)
 
     def test_overlap_and_same_foot(self):
         with self.assertRaises(RuntimeError):

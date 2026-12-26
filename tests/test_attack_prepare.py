@@ -53,6 +53,11 @@ class AttackPrepareTest(unittest.TestCase):
                 self.assertTrue(np.array_equal(c[k], o[k]), k)
             self.assertEqual((c["h"], c["n"], c["ref"]), (o["h"], o["n"], o["ref"]))
 
+    def test_float64_waveform_gives_the_oracle_curve(self):
+        y = tones(3, [0.5, 1.5]).astype(np.float64) * 0.7            # float64 로 받아도 float32 로 바꿔서 계산한다
+        c, o = g.attack_prepare(y, np.zeros(300)), A.attack_prepare(y, np.zeros(300))
+        self.assertTrue(np.array_equal(c["L"], o["L"]) and np.array_equal(c["D"], o["D"]) and c["ref"] == o["ref"])
+
     def test_nonfinite_fails_clearly(self):
         for bad in (np.nan, np.inf, 1e18):
             y = tones(3, [0.5, 1.5])
