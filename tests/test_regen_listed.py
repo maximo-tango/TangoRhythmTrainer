@@ -42,5 +42,13 @@ class PickSourcesTest(unittest.TestCase):
             self.assertEqual(os.path.basename(picked[0][1]), "Real Name.mp3")
 
 
+class GeneratorCommandTest(unittest.TestCase):
+    def test_labels_dir_is_passed_on(self):
+        import regen_listed
+        self.assertEqual(regen_listed.generator_command("gen.py", ["a.mp3", "b.mp3"], "out"),
+                         [sys.executable, "gen.py", "a.mp3", "b.mp3", "--out", "out"])
+        self.assertEqual(regen_listed.generator_command("gen.py", ["a.mp3"], "out", "lab")[-2:], ["--labels-dir", os.path.abspath("lab")])
+
+
 if __name__ == "__main__":
     unittest.main()
