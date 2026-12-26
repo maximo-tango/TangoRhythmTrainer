@@ -459,8 +459,9 @@ def attack_time(ctx, t):
     return max(float(x) + ATTACK_SHIFT_MS / 1000, 0.0), lab
 
 
-def refine_time(a, t):
-    """t(초) 앞 REFINE_BACK_MS ~ 뒤 REFINE_FWD_MS 안에서 소리가 가장 가파르게 커지는 순간. 커지는 곳이 없으면 t"""
+def legacy_refine_time(a, t):
+    """옛 계산: Hell 의 노트 고르기(hell_notes_attack)와 대조에만 쓴다.
+    t(초) 앞 REFINE_BACK_MS ~ 뒤 REFINE_FWD_MS 안에서 소리가 가장 가파르게 커지는 순간. 커지는 곳이 없으면 t"""
     slope = a["fine_slope"]
     fps = SR / FINE_HOP
     lo = max(0, int((t - REFINE_BACK_MS / 1000) * fps))
@@ -474,15 +475,16 @@ def refine_time(a, t):
     return k / fps
 
 
-def refine_notes(notes, a):
-    """채보의 노트 시작을 실제 어택(소리가 가장 가파르게 커지는 순간)으로 다시 맞춘다 (모든 모드 공통, 마지막 단계).
+def legacy_refine_notes(notes, a):
+    """옛 계산: Hell 의 노트 고르기(hell_notes_attack)와 대조에만 쓴다.
+    채보의 노트 시작을 실제 어택(소리가 가장 가파르게 커지는 순간)으로 다시 맞춘다 (모든 모드 공통, 마지막 단계).
     길게 누르는 노트의 끝도 다음 어택 자리라 같은 식으로 맞추고, 다음 노트보다 늦으면 다음 노트 시작에서 끝낸다.
     앞 노트와 REFINE_MIN_GAP_MS 보다 가까워지거나 순서가 바뀌면 그 노트는 그대로 둔다."""
     out = []
     prev = -1e9
     for n in notes:
-        ms = int(round(refine_time(a, n[0] / 1000) * 1000))
-        end = int(round(refine_time(a, n[2] / 1000) * 1000)) if n[2] else 0
+        ms = int(round(legacy_refine_time(a, n[0] / 1000) * 1000))
+        end = int(round(legacy_refine_time(a, n[2] / 1000) * 1000)) if n[2] else 0
         if ms - prev < REFINE_MIN_GAP_MS or (end and end - ms < REFINE_MIN_GAP_MS):
             ms, end = n[0], n[2]
         out.append([ms, n[1], end, *n[3:]])
@@ -491,6 +493,48 @@ def refine_notes(notes, a):
         if cur[2] and nxt[0] < cur[2]:
             cur[2] = nxt[0]
     return out
+
+
+def attack_plain(t):
+    return max(t - ATTACK_PLAIN_MS / 1000, 0.0)
+
+
+def attack_checked(a, t, melody, level=0):
+    """규칙 2 -> (초, 이름표).  level 0: 새 시각 → 덜 옮긴 자리 → 프레임 시각 / 1: 덜 옮긴 자리 → 프레임 시각 / 2: 프레임 시각"""
+    if level == 0:
+        t1, lab = attack_time(a["attack"], t)
+        if audible(a, t1, melody=melody):
+            return t1, lab
+    else:
+        lab = "gap"
+    if level <= 1:
+        t2 = attack_plain(t)
+        if audible(a, t2, melody=melody):
+            return t2, lab + ">plain"
+    return float(t), lab + ">frame"
+
+
+def refine_notes_attack(notes, a):
+    """규칙 3·4.  notes = to_notes 가 쓴 프레임 시각 채보 -> (새 채보, 이름표 [(시작, 끝)])"""
+    out, labels, prev = [], [], -10 ** 9
+    for n in notes:
+        for level in (0, 1, 2):
+            t, lab = attack_checked(a, n[0] / 1000, n[3] == "m", level)
+            ms = int(round(t * 1000))
+            if n[2]:
+                te, lab_e = attack_checked(a, n[2] / 1000, True, level)
+                end = int(round(te * 1000))
+            else:
+                end, lab_e = 0, ""
+            if ms - prev >= KEEP_GAP_MS and (not n[2] or end - ms >= REFINE_MIN_GAP_MS):
+                break
+        out.append([ms, n[1], end, *n[3:]])
+        labels.append((lab, lab_e))
+        prev = ms
+    for cur, nxt in zip(out, out[1:]):
+        if cur[2] and nxt[0] < cur[2]:
+            cur[2] = nxt[0]
+    return out, labels
 
 
 def refine_beats(beats, env):
@@ -798,10 +842,11 @@ def attack_rise(a, t):
     return float(slope[lo:hi].max()) if hi > lo else 0.0
 
 
-def hell_steps(a, base):
-    """Hell: [(초, 종류, 강박)] — 뚜렷하게 들리는 피아노·반도네온 어택을 거의 모두 딛는다.
+def legacy_hell_steps(a, base):
+    """옛 계산: Hell 의 노트 고르기(hell_notes_attack)와 대조에만 쓴다.
+    Hell: [(초, 종류, 강박)] — 뚜렷하게 들리는 피아노·반도네온 어택을 거의 모두 딛는다.
     후보 = 박자 hard 노트(base, [ms, 발, 끝, 종류, 강박]) + 어택 봉우리(pb ≥ HELL_MIN 이고 커지는 빠르기 ≥ HELL_RISE).
-    후보마다 먼저 어택 정밀 보정(refine_time)을 해서 실제로 커지는 순간으로 옮긴 뒤, HELL_GAP_MS 안에 둘이면
+    후보마다 먼저 어택 정밀 보정(legacy_refine_time)을 해서 실제로 커지는 순간으로 옮긴 뒤, HELL_GAP_MS 안에 둘이면
     박자 hard 노트, 그다음 뚜렷한 쪽을 남긴다 (한 소리를 두 번 잡거나, 보정 뒤 겹치는 것을 막는다).
     박자 hard 노트라도 들리는 어택이 없으면(커지는 빠르기 < HELL_BASE_RISE) 뺀다.
     종류는 마르카토 박(fine) 격자에서의 자리로 (박 p, 8분 h, 16분·그 밖 q), 강박은 마디 첫 박"""
@@ -811,13 +856,13 @@ def hell_steps(a, base):
         t = n[0] / 1000
         r = attack_rise(a, t)
         if r >= HELL_BASE_RISE:
-            cand.append((10 + r, refine_time(a, t)))
+            cand.append((10 + r, legacy_refine_time(a, t)))
     for k in range(HELL_PEAK, len(pb) - HELL_PEAK):
         if pb[k] >= HELL_MIN and pb[k] >= pb[k - HELL_PEAK:k + HELL_PEAK + 1].max():
             t = k / fps
             r = attack_rise(a, t)
             if r >= HELL_RISE:
-                t2 = refine_time(a, t)
+                t2 = legacy_refine_time(a, t)
                 if t2 != t:  # 커지는 비탈을 찾은 어택만
                     cand.append((r, t2))
     # 들리지 않는 후보는 간격 정리 전에 뺀다 (센 잡음 후보가 들리는 이웃의 자리를 막지 않게)
@@ -1009,6 +1054,23 @@ def check_no_overlap(notes):
             raise RuntimeError(f"같은 발 연속: {a_} / {b_}")
 
 
+def final_check(notes, hell, frame_notes=None, where=""):
+    """규칙 7.  어긋나면 ValueError.  frame_notes = 같은 채보의 프레임 시각 채보(Hell 은 None)"""
+    lim = HELL_GAP_MS if hell else KEEP_GAP_MS
+    for i, n in enumerate(notes):
+        if frame_notes and bool(n[2]) != bool(frame_notes[i][2]):
+            raise ValueError(f"{where} 노트 {i}: 긴 노트 여부가 프레임 시각 채보와 다르다")
+        if n[0] < 0:
+            raise ValueError(f"{where} 노트 {i}: 시각이 0 보다 작다 ({n[0]}ms)")
+        if i and n[0] - notes[i - 1][0] < lim:
+            raise ValueError(f"{where} 노트 {i}: 앞 노트와 {n[0] - notes[i - 1][0]}ms (최소 {lim}ms)")
+        if n[2] and n[2] - n[0] < REFINE_MIN_GAP_MS:
+            f = frame_notes[i] if frame_notes else None
+            if not (f and f[2] and f[2] - f[0] < REFINE_MIN_GAP_MS):   # 프레임 시각에서 이미 40ms 보다 짧던 긴 노트(끝이 음악 끝에서 잘림)는 지금처럼 둔다
+                raise ValueError(f"{where} 노트 {i}: 길게 누르기가 {n[2] - n[0]}ms (최소 {REFINE_MIN_GAP_MS}ms)")
+    check_no_overlap(notes)
+
+
 # ── 출력 ────────────────────────────────────────────────────
 MODE_NAMES = ("beat", "beat_hard", "musical", "hell", "jump")
 META_KEYS = ("title", "orchestra", "singer", "year", "added", "genre")  # meta.json 으로 고칠 수 있는 곡 정보
@@ -1124,23 +1186,23 @@ def process(path, out_dir, meta, catalog, seen, skip_existing):
     a = analyze(path)
     a["variacion"] = parse_ranges((meta.get(sid) or {}).get("variacion"))
     end = a["sound_end"]
-    beat = refine_notes(to_notes(cut_tail(beat_steps(a), end)), a)
+    beat = legacy_refine_notes(to_notes(cut_tail(beat_steps(a), end)), a)
     is_hell = bool((meta.get(sid) or {}).get("hell"))
     hard_bias = DENSITY_BIAS["beat_hard"]
-    beat_hard = refine_notes(to_notes(cut_tail(beat_steps_hard(a, hard_bias), end)), a)
+    beat_hard = legacy_refine_notes(to_notes(cut_tail(beat_steps_hard(a, hard_bias), end)), a)
 
     if is_hell:  # Hell 곡은 종합 채보를 내놓지 않으니 만들지 않는다
         musical, mus_bias, melody_s, holds = [], 0.0, 0.0, {2: 0, 4: 0}
     else:
         mus_bias = DENSITY_BIAS["musical"]
         steps, melody_s, holds = musical_steps(a, mus_bias)
-        musical = refine_notes(to_notes(cut_tail(steps, end)), a)
+        musical = legacy_refine_notes(to_notes(cut_tail(steps, end)), a)
     check_no_overlap(beat)
     check_no_overlap(beat_hard)
     check_no_overlap(musical)
     hell = None
     if is_hell:
-        hell = to_notes(cut_tail(hell_steps(a, beat_hard), end))  # hell_steps 가 이미 어택 정밀 보정을 한다
+        hell = to_notes(cut_tail(legacy_hell_steps(a, beat_hard), end))  # legacy_hell_steps 가 이미 어택 정밀 보정을 한다
         check_no_overlap(hell)
     if is_hell and not hell:  # 폴더를 만들기 전에 거절: 실패한 새 곡이 빈 폴더를 남기지 않게
         raise RuntimeError("Hell 채보가 비었음 (들리는 어택이 없음)")
