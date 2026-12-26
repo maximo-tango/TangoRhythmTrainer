@@ -65,5 +65,10 @@
   "juan-d-arienzo-infamia": { "year": "" },
   "juan-d-arienzo-yapeyu": { "year": "" },
   "juan-d-arienzo-el-internado": { "year": "" },
-  "osvaldo-pugliese-gente-amiga": { "year": "" }
+  "osvaldo-pugliese-gente-amiga": { "year": "" },
+  "pedro-laurenz-la-vida-es-una-milonga": { "title": "La Vida Es una Milonga", "orchestra": "Pedro Laurenz", "singer": "Martín Podestá", "year": "1941", "genre": "milonga" },
+  "francisco-canaro-milonga-criolla": { "title": "Milonga Criolla", "orchestra": "Francisco Canaro", "singer": "Roberto Maida", "year": "", "genre": "milonga" },
+  "francisco-canaro-milonga-brava": { "title": "Milonga Brava", "orchestra": "Francisco Canaro", "singer": "Roberto Maida", "year": "", "genre": "milonga" },
+  "francisco-canaro-silueta-portena": { "title": "Silueta Porteña", "orchestra": "Francisco Canaro", "singer": "Roberto Maida", "year": "1936", "genre": "milonga" },
+  "francisco-canaro-milonga-sentimental": { "title": "Milonga Sentimental", "orchestra": "Francisco Canaro", "singer": "Ernesto Famá", "year": "", "genre": "milonga" }
 }
