@@ -81,6 +81,7 @@ import numpy as np
 
 try:
     import librosa
+    import scipy.fft  # 어택 시각 계산의 스펙트럼
     import scipy.signal as sps  # librosa 와 함께 설치된다
 except ImportError:  # pragma: no cover
     print("librosa 가 없습니다. 먼저 설치하세요:  pip install librosa soundfile numpy mutagen")
@@ -134,6 +135,32 @@ HELL_RISE = 0.08                # Hell: 소리가 커지는 빠르기(곡의 센
 HELL_BASE_RISE = 0.05           # Hell: 박자 hard 노트도 커지는 빠르기가 이보다 작으면(들리는 어택이 없으면) 뺀다
 HELL_GAP_MS = 85                # Hell: 두 노트 사이 최소 간격 (한 소리를 두 번 잡지 않게, 같은 발은 170ms 넘게. 가까우면 박자 hard·뚜렷한 쪽을 남긴다)
 HELL_PEAK = 2                   # Hell: 어택 봉우리 = 앞뒤 이 프레임(약 23ms) 안에서 가장 큰 곳
+# ── 어택 시각 (새 계산법. 설계: docs/superpowers/specs/2026-12-25-attack-time-design.md) ──
+# 이 값들은 77곡의 기준 채보와 묶여 있다. 하나라도 바꾸면 모든 채보의 시각이 달라진다.
+ATTACK_HOP = 32                 # 세기 곡선의 간격 1.45ms
+ATTACK_N_FFT = 256              # 세기 곡선의 창 11.6ms
+ATTACK_BIN_LO, ATTACK_BIN_HI = 1, 59   # 86Hz ~ 5kHz
+ATTACK_EXPO = 0.3
+ATTACK_STEP_MS = 20.0
+ATTACK_SMOOTH_MS = 6.0          # 세기 곡선 고르기: 앞뒤 2칸씩 5칸(7.3ms) 평균이 된다
+ATTACK_LOOK_BACK_MS = 70.0
+ATTACK_FRONT_MS = 3.0
+ATTACK_TOP_MAX_MS = 80.0
+ATTACK_HYST = 0.3
+ATTACK_FRACTION = 0.35
+ATTACK_MIN_STEP = 0.12
+ATTACK_PB_MIN = 0.15            # 노트 자기 프레임을 봉우리로 볼 최소 세기. HELL_MIN 보다 크면 안 된다 (값은 따로 둔다)
+ATTACK_PB_NEAR = 2              # 자기 프레임이 봉우리가 아닐 때 옆 봉우리를 찾는 범위(프레임). HELL_PEAK 와 무관하고 아래 간격 계산과 묶여 있다
+ATTACK_NO_RISE_MS = 28.0        # 오름을 못 찾은 노트와 격자 노트: 봉우리(자리) 앞 28ms
+ATTACK_BAND_FAR_MS = 35.0       # 답의 한도: 봉우리 앞 35ms ...
+ATTACK_BAND_NEAR_MS = 20.0      # ... ~ 20ms
+ATTACK_SHIFT_MS = 17.0          # 77곡 전체의 가운데 자리를 지금과 같게 두는 상수
+ATTACK_FPS = SR / ATTACK_HOP
+ATTACK_PLAIN_MS = ATTACK_NO_RISE_MS - ATTACK_SHIFT_MS   # 덜 옮긴 자리 = 격자 노트 자리: 프레임 시각 − 11ms
+KEEP_GAP_MS = 120               # Hell 밖: 이웃한 두 노트 시작 사이 최소 간격 (새 시각으로)
+assert ATTACK_PB_MIN <= HELL_MIN, "ATTACK_PB_MIN 이 HELL_MIN 보다 크면 Hell 의 봉우리 노트가 격자 노트 취급이 된다"
+assert MIN_GAP_MS - ((ATTACK_PB_NEAR + 0.5) * 1000 * HOP / SR - ATTACK_BAND_NEAR_MS + ATTACK_SHIFT_MS) >= KEEP_GAP_MS, \
+    "프레임 시각으로 되돌려도 간격이 KEEP_GAP_MS 에 못 미칠 수 있다 (MIN_GAP_MS·ATTACK_PB_NEAR·한도·평균 자리 상수가 묶여 있다)"
 MUSICAL_BASE = "hard"            # 종합: 멜로디를 얹을 박자 채보 ("hard" 8분·16분 리듬 / "easy" 기본 걸음)
 
 
@@ -331,6 +358,41 @@ def fine_attack_slope(y_p):
     energy = librosa.feature.rms(y=yb, frame_length=FINE_WIN, hop_length=FINE_HOP, center=True)[0] ** 2
     slope = np.gradient(sps.savgol_filter(energy, 7, 2))
     return slope / (float(np.percentile(slope, 99)) + 1e-12)
+
+
+def _attack_step(x, h):
+    cs = np.concatenate([[0.0], np.cumsum(x)])
+    k = np.arange(len(x))
+    d = np.zeros(len(x))
+    ok = (k >= h) & (k + h < len(x))
+    d[ok] = (cs[k[ok] + 1 + h] - cs[k[ok] + 1] - cs[k[ok]] + cs[k[ok] - h]) / h
+    return d
+
+
+def attack_prepare(y, pb):
+    y = np.asarray(y, dtype=np.float32)
+    if len(y) < 4 * ATTACK_N_FFT:
+        L = np.zeros(1)
+    else:
+        yp = np.pad(y, (ATTACK_N_FFT // 2, ATTACK_N_FFT // 2), mode="reflect")
+        frames = np.lib.stride_tricks.sliding_window_view(yp, ATTACK_N_FFT)[::ATTACK_HOP]
+        win = np.hanning(ATTACK_N_FFT + 1)[:-1].astype(np.float32)
+        P = np.empty((len(frames), ATTACK_BIN_HI - ATTACK_BIN_LO), np.float32)
+        for i in range(0, len(frames), 8192):
+            X = scipy.fft.rfft(frames[i:i + 8192] * win, axis=1)[:, ATTACK_BIN_LO:ATTACK_BIN_HI]
+            P[i:i + 8192] = X.real ** 2 + X.imag ** 2
+        eps = 1e-4 * np.median(P, axis=0) + 1e-20
+        L = ((P + eps) ** ATTACK_EXPO).sum(axis=1, dtype=np.float64)
+    h = int(round(ATTACK_STEP_MS / 1000 * ATTACK_FPS))
+    D = _attack_step(L, h)
+    m = int(round(ATTACK_SMOOTH_MS / 2000 * ATTACK_FPS))
+    cs = np.concatenate([[0.0], np.cumsum(L)])
+    k = np.arange(len(L))
+    lo, hi = np.maximum(k - m, 0), np.minimum(k + m + 1, len(L))
+    ref = float(np.percentile(D, 99)) + 1e-12
+    if not np.isfinite(ref):
+        raise ValueError("attack_prepare: 세기 곡선에 유한하지 않은 값이 있다(음원에 NaN/inf 샘플)")
+    return {"L": (cs[hi] - cs[lo]) / (hi - lo), "D": D, "h": h, "n": len(L), "ref": ref, "pb": np.asarray(pb, dtype=np.float64)}
 
 
 def refine_time(a, t):
