@@ -61,7 +61,7 @@
 ```
 python tools/regen_listed.py 출력폴더 [--only 곡id,곡id] [--labels-dir 이름표폴더]   # songs/index.json 에 있는 곡만 다시 만든다 (음원 폴더 전체는 돌리지 않는다)
 python tools/chart_audit.py 곡폴더 [--compare 예전폴더] [--only 곡id,..] [--json 결과.json]   # 들리지 않는 곳 노트를 세고 곡·모드별 난이도를 보여 준다
-python tools/taps_compare.py taps.json 곡폴더                  # 손으로 친 박자와 채보를 견준다
+python tools/taps_compare.py taps/녹음파일.json 곡폴더         # 손으로 친 박자와 채보를 견준다 (운영자가 친 녹음 기록은 taps/ 에 있다)
 python tools/chart_fingerprint.py 곡폴더                        # 채보 폴더의 지문(확인 번호). 올린 채보가 만든 채보와 같은지 맞춰 본다
 python tools/attack_compare.py 새곡폴더 --labels-dir 이름표폴더 [--reference 기준파일]   # 새로 만든 채보를 기준 채보와 견준다 (regen_listed.py 를 --labels-dir 로 돌려 만든 폴더. 기준 채보 파일이 있어야 돈다)
 ```
