@@ -7,8 +7,9 @@
   2. 시작·끝 시각이 기준 채보와 같은가 (파일의 글자가 아니라 읽은 노트로)
   3. 이름표가 기준 채보와 같은가 (--labels-dir 를 줄 때만. 생성기를 --labels-dir 로 돌려 만든 폴더)
   4. 지문이 기준 파일의 fingerprint_new 와 같은가
-  5. 지금 songs/ 에서 얼마나 옮겨졌는가(가운데값은 0 이어야 한다), index.json 의 난이도가 어디서 달라졌는가
-다른 것이 하나라도 있으면 0 이 아닌 값으로 끝난다.
+  5. 지금 songs/ 에서 얼마나 옮겨졌는가(가운데값은 0 이어야 한다)
+  6. index.json 이 설계 문서대로만 달라졌는가 (난이도 한 곳. 다른 값은 그대로)
+끝나는 값: 0 = 모두 같다 / 1 = 다른 것이 있다 / 2 = 견주지 못했다(mutagen 이나 파일·폴더가 없다) / 3 = 시각은 같지만 이름표를 견주지 않았다(--labels-dir 없음)
 """
 import argparse
 import importlib.metadata
@@ -23,6 +24,8 @@ import chart_fingerprint
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REFERENCE = os.path.join(ROOT, "docs", "superpowers", "specs", "2026-12-25-attack-time-reference.json")
 LIBS = ("numpy", "scipy", "librosa", "soundfile", "soxr", "mutagen", "numba")
+# 설계 문서: 77곡을 새 채보로 바꾸면 index.json 에서는 이 난이도 하나만 달라진다 (곡 id, 모드, 지금, 새)
+EXPECTED_LEVEL_CHANGES = [("osvaldo-pugliese-maleza", "beat", 0.87, 0.88)]
 
 
 def versions():
@@ -48,14 +51,16 @@ def read_notes(songs_dir, sid, mode):
 
 def compare(new_dir, reference, songs_dir, labels_dir=None):
     """기준 채보의 모든 채보를 견준 결과.
-    {charts, notes, missing: [키], structure, start, end, label(None 이면 안 견줌), max_ms, shifts: [새 − 지금], examples: [글]}"""
+    {charts, notes, missing: [키], extra: [기준에 없는 채보의 키], structure, start, end, label(None 이면 안 견줌), max_ms,
+     shifts: [새 − 지금], examples: [글]}"""
     res = {"charts": 0, "notes": 0, "missing": [], "structure": 0, "start": 0, "end": 0,
            "label": None if labels_dir is None else 0, "max_ms": 0, "shifts": [], "examples": []}
+    res["extra"] = [f"{sid}.{mode}" for sid, mode, _, _ in chart_fingerprint.chart_lines(new_dir) if f"{sid}.{mode}" not in reference["by_chart"]]
 
-    def note(kind, key, i, got, want):
+    def note(kind, key, i, got, want, versus="기준"):
         res[kind] += 1
         if len(res["examples"]) < 20:
-            res["examples"].append(f"{key} 노트 {i}: {kind} {got} (기준 {want})")
+            res["examples"].append(f"{key} 노트 {i}: {kind} {got} ({versus} {want})")
 
     label_files = {}
     for key in sorted(reference["by_chart"]):
@@ -82,7 +87,7 @@ def compare(new_dir, reference, songs_dir, labels_dir=None):
         names = ref["labels"]
         for i, (n, t) in enumerate(zip(new, today)):
             if n[1] != t[1] or n[3:] != t[3:] or bool(n[2]) != bool(t[2]):
-                note("structure", key, i, n, t)
+                note("structure", key, i, n, t, "지금 채보")
             want_end = ref["end"].get(str(i), 0)
             if n[0] != ref["start"][i]:
                 note("start", key, i, n[0], ref["start"][i])
@@ -131,11 +136,16 @@ def main(argv=None):
     if v["mutagen"] is None:
         print("mutagen 이 없다. 없으면 생성기가 음원 앞의 지연 표시를 읽지 못해 13곡이 11 ~ 12ms 밀린 채보를 만든다. 설치한 뒤 다시 만든다.")
         return 2
+    for path, what in ((args.reference, "기준 채보 파일"), (args.new_dir, "새 채보 폴더"), (args.songs, "지금 채보 폴더")):
+        if not os.path.exists(path):
+            print(f"{what} 없음: {path}" + (" (다른 곳에 있으면 --reference 로 준다)" if path == args.reference else ""))
+            return 2
     reference = read_json(args.reference)
     res = compare(args.new_dir, reference, args.songs, args.labels_dir)
     fp_new, _, _ = chart_fingerprint.fingerprint(args.new_dir)
     fp_today, _, _ = chart_fingerprint.fingerprint(args.songs)
-    print(f"채보 {res['charts']}개(기준 {reference['charts']}) · 노트 {res['notes']}개(기준 {reference['notes']}) · 없는 채보 {len(res['missing'])}개")
+    print(f"채보 {res['charts']}개(기준 {reference['charts']}) · 노트 {res['notes']}개(기준 {reference['notes']}) · 없는 채보 {len(res['missing'])}개"
+          + (f" · 기준에 없는 채보 {len(res['extra'])}개: " + ", ".join(res["extra"][:10]) if res["extra"] else ""))
     print(f"발·종류·강박·긴 노트 여부가 지금 채보와 다른 곳 {res['structure']} · 시작이 기준과 다른 노트 {res['start']} · 끝 {res['end']}"
           + (f" · 가장 큰 차이 {res['max_ms']}ms" if res["max_ms"] else "")
           + (" · 이름표는 견주지 않음(--labels-dir 없음)" if res["label"] is None else f" · 이름표 {res['label']}"))
@@ -147,17 +157,28 @@ def main(argv=None):
               f" · 30ms 넘게 {sum(abs(x) > 30 for x in sh)}개 · 45ms 넘게 {sum(abs(x) > 45 for x in sh)}개")
     print(f"지문(새 채보)  {fp_new}  " + ("기준과 같음" if fp_new == reference["fingerprint_new"] else "기준과 다름: " + reference["fingerprint_new"]))
     print(f"지문(지금 songs) {fp_today}  " + ("기준을 만들 때와 같음" if fp_today == reference["fingerprint_today_songs"] else "기준을 만들 때와 다름: songs/ 가 바뀌었다"))
+    index_ok = False
     try:
         changes = level_changes(args.new_dir, args.songs)
         print(f"index.json 난이도가 달라진 곳 {len(changes)}: " + ", ".join(f"{s} {m} {a} → {b}" for s, m, a, b in changes[:10]))
         others = other_index_changes(args.new_dir, args.songs)
         print(f"index.json 에서 난이도 말고 다른 값이 달라진 곡 {len(others)}" + (": " + ", ".join(others[:10]) if others else ""))
+        index_ok = all(c in EXPECTED_LEVEL_CHANGES for c in changes) and not others   # 하나도 안 달라진 것은 괜찮다(새 채보가 이미 songs/ 에 들어간 뒤)
     except (OSError, KeyError, ValueError) as e:
         print(f"index.json 을 견주지 못함: {e}")
-    ok = (not res["missing"] and res["charts"] == reference["charts"] and res["structure"] == 0 and res["start"] == 0
-          and res["end"] == 0 and not res["label"] and fp_new == reference["fingerprint_new"])
-    print("결과: " + ("기준 채보와 같다" if ok else "기준 채보와 다르다"))
-    return 0 if ok else 1
+    charts_ok = (not res["missing"] and not res["extra"] and res["charts"] == reference["charts"] and res["structure"] == 0
+                 and res["start"] == 0 and res["end"] == 0 and not res["label"] and fp_new == reference["fingerprint_new"])
+    if not charts_ok:
+        print("결과: 기준 채보와 다르다")
+        return 1
+    if not index_ok:
+        print("결과: 채보는 기준과 같지만 index.json 이 설계 문서와 다르게 달라졌다(위의 두 줄)")
+        return 1
+    if res["label"] is None:
+        print("결과: 시각은 기준 채보와 같다. 이름표는 견주지 않았다(--labels-dir 를 주고 다시 돌린다)")
+        return 3
+    print("결과: 기준 채보와 같다")
+    return 0
 
 
 if __name__ == "__main__":

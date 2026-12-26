@@ -1,8 +1,11 @@
+import contextlib
 import hashlib
+import io
 import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 
@@ -48,6 +51,43 @@ class GeneratorCommandTest(unittest.TestCase):
         self.assertEqual(regen_listed.generator_command("gen.py", ["a.mp3", "b.mp3"], "out"),
                          [sys.executable, "gen.py", "a.mp3", "b.mp3", "--out", "out"])
         self.assertEqual(regen_listed.generator_command("gen.py", ["a.mp3"], "out", "lab")[-2:], ["--labels-dir", os.path.abspath("lab")])
+
+    def test_labels_dir_is_made_absolute_from_the_callers_folder(self):
+        import regen_listed
+        cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as t:
+            os.chdir(t)                                                  # 저장소 맨 위가 아닌 곳에서 부른 경우
+            try:
+                cmd = regen_listed.generator_command("gen.py", ["a.mp3"], "out", "lab")
+                want = os.path.abspath("lab")
+            finally:
+                os.chdir(cwd)
+        self.assertEqual(cmd[-2:], ["--labels-dir", want])
+        self.assertNotEqual(want, os.path.join(regen_listed.ROOT, "lab"))
+
+    def test_main_hands_the_labels_dir_to_the_generator(self):
+        import regen_listed
+        if not os.path.exists(os.path.join(regen_listed.SONGS, "index.json")):
+            self.skipTest("songs/index.json 이 없다")
+
+        class FakeGenerator:                                             # 생성기를 실제로 돌리지 않는다
+            stdout = []
+
+            def wait(self):
+                return 0
+
+        with tempfile.TemporaryDirectory() as t:
+            out, lab = os.path.join(t, "out"), os.path.join(t, "lab")
+            with mock.patch.object(regen_listed, "pick_sources", return_value=([("x", os.path.join(t, "x.mp3"), False)], [])), \
+                    mock.patch.object(regen_listed, "missing_outputs", return_value=[]), \
+                    mock.patch.object(regen_listed.subprocess, "Popen", return_value=FakeGenerator()) as popen, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    regen_listed.main([out, "--labels-dir", lab])
+            self.assertEqual(cm.exception.code, 0)
+            cmd = popen.call_args.args[0]
+            self.assertEqual(cmd[-4:], ["--out", out, "--labels-dir", lab])
+            self.assertTrue(os.path.exists(os.path.join(out, "index.json")))   # 곡 목록은 결과 폴더로 먼저 복사한다
 
 
 if __name__ == "__main__":

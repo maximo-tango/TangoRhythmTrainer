@@ -5,6 +5,11 @@
 지문 = sha256( 곡·모드 순(곡 id 정렬, 모드 이름 정렬)으로
         'id.mode:sha256(json.dumps(notes, separators=(",",":")))' 줄을 '\\n' 으로 잇고 끝에 '\\n' )
 노트 목록만 본다. 채보 파일의 version·mode·bpm 과 index.json 은 보지 않는다.
+
+적어 두는 지문 (둘 다 채보 231개 · 노트 69643개)
+  c271c679a1b686dcc9e831a3e54c992e13be7a18a740ff9c4439f3b0e53f4b95  2026-12-21 에 공개한 77곡
+  e0cf3348b2a95a605ff825183e31f2f6a123130409d5c9c7d09ae6a668f943e4  같은 77곡을 어택 시각의 새 계산(2026-12)으로 다시 만든 것
+곡을 더하거나 채보를 바꾸면 지문은 달라진다. 공개한 뒤에는 그때의 값을 여기에 적어 둔다.
 """
 import hashlib
 import json
@@ -38,10 +43,20 @@ def fingerprint(songs_dir):
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
     if len(args) != 1:
         print(__doc__)
         return 2
+    if not os.path.isdir(args[0]):
+        print(f"폴더가 없다: {args[0]}")
+        return 2
     fp, charts, notes = fingerprint(args[0])
+    if not charts:  # 빈 폴더나 곡 하나의 폴더를 준 경우: 아무것도 세지 않은 지문을 결과처럼 보여 주지 않는다
+        print(f"채보를 찾지 못했다: {args[0]} (곡 폴더들이 들어 있는 폴더를 준다. 예: songs)")
+        return 2
     print(f"{fp}  채보 {charts}개 · 노트 {notes}개  ({args[0]})")
     return 0
 
