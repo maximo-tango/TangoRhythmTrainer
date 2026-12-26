@@ -395,6 +395,70 @@ def attack_prepare(y, pb):
     return {"L": (cs[hi] - cs[lo]) / (hi - lo), "D": D, "h": h, "n": len(L), "ref": ref, "pb": np.asarray(pb, dtype=np.float64)}
 
 
+def attack_frame_peak(pb, t):
+    """어택 봉우리의 시각(초), 없으면 None.
+    노트 자기 프레임에서 pb 가 0.15 이상이고 양옆 프레임보다 작지 않으면 그 프레임.
+    아니면 앞뒤 2프레임 안에서, 생성기가 노트를 붙이는 어택 봉우리(pb 가 SNAP_MIN 이상이고 앞뒤 SNAP_PEAK 프레임 안에서 가장 큰 곳) 가운데
+    가장 높은 것(높이가 같으면 뒤 프레임)."""
+    k = int(round(t * SR / HOP))
+    if 1 <= k < len(pb) - 1 and pb[k] >= ATTACK_PB_MIN and pb[k] >= pb[k - 1] and pb[k] >= pb[k + 1]:
+        return k * HOP / SR
+    best, bk = -1.0, None
+    for j in range(max(SNAP_PEAK, k - ATTACK_PB_NEAR), min(len(pb) - SNAP_PEAK, k + ATTACK_PB_NEAR + 1)):
+        if pb[j] >= SNAP_MIN and pb[j] >= pb[j - SNAP_PEAK:j + SNAP_PEAK + 1].max() and pb[j] >= best:
+            best, bk = pb[j], j
+    return None if bk is None else bk * HOP / SR
+
+
+def attack_locate(ctx, T):
+    """봉우리 T(초) 앞에서 오름을 찾는다 -> 어택 시각(초), 못 찾으면 None"""
+    L, D, n = ctx["L"], ctx["D"], ctx["n"]
+    w0, w1 = T - ATTACK_LOOK_BACK_MS / 1000, T - ATTACK_FRONT_MS / 1000
+    lo, hi = max(int(w0 * ATTACK_FPS), 1), min(int(w1 * ATTACK_FPS) + 1, n - 1)
+    if hi - lo < 3:
+        return None
+    k = lo + int(np.argmax(D[lo:hi]))
+    step = D[k]
+    if step <= 0 or step < ATTACK_MIN_STEP * ctx["ref"]:   # 가장 센 계단이 오름이 아니거나 약하면 오름 없음
+        return None
+    seg = L[k:min(n, k + int(ATTACK_TOP_MAX_MS / 1000 * ATTACK_FPS) + 1)]
+    run = np.maximum.accumulate(seg)
+    stop = np.nonzero(seg < run - ATTACK_HYST * np.maximum(step, run - L[max(0, k - ctx["h"])]))[0]
+    top = k + int(np.argmax(seg[:stop[0]] if len(stop) else seg))
+    seg = L[min(k - 1, max(0, int(round(w0 * ATTACK_FPS)))):k + 1][::-1]
+    run = np.minimum.accumulate(seg)
+    stop = np.nonzero(seg > run + ATTACK_HYST * np.maximum(step, L[top] - run))[0]
+    foot = k - int(np.argmin(seg[:stop[0]] if len(stop) else seg))
+    if top - foot < 1 or L[top] <= L[foot]:
+        return None
+    thr = L[foot] + ATTACK_FRACTION * (L[top] - L[foot])
+    seg = L[foot:top + 1]
+    below = np.nonzero(seg < thr)[0]
+    j = min(int(below[-1]) if len(below) else 0, len(seg) - 2)
+    den = seg[j + 1] - seg[j]
+    frac = (thr - seg[j]) / den if den > 0 else 0.0
+    return (foot + j + min(max(frac, 0.0), 1.0)) / ATTACK_FPS
+
+
+def attack_time(ctx, t):
+    """규칙 1 -> (초, 이름표).  이름표: attack / far(앞 한도에 걸림) / near(뒤 한도에 걸림) / fallback(오름 못 찾음) / grid(쓸 봉우리 없음)"""
+    T = attack_frame_peak(ctx["pb"], t)
+    if T is None:
+        x, lab = t - ATTACK_NO_RISE_MS / 1000, "grid"
+    else:
+        x = attack_locate(ctx, T)
+        lo, hi = T - ATTACK_BAND_FAR_MS / 1000, T - ATTACK_BAND_NEAR_MS / 1000
+        if x is None:
+            x, lab = T - ATTACK_NO_RISE_MS / 1000, "fallback"
+        elif x < lo:
+            x, lab = lo, "far"
+        elif x > hi:
+            x, lab = hi, "near"
+        else:
+            lab = "attack"
+    return max(float(x) + ATTACK_SHIFT_MS / 1000, 0.0), lab
+
+
 def refine_time(a, t):
     """t(초) 앞 REFINE_BACK_MS ~ 뒤 REFINE_FWD_MS 안에서 소리가 가장 가파르게 커지는 순간. 커지는 곳이 없으면 t"""
     slope = a["fine_slope"]
