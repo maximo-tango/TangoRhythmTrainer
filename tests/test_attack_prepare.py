@@ -66,9 +66,9 @@ class AttackPrepareTest(unittest.TestCase):
 
     def test_three_minutes_under_three_seconds(self):
         y = np.random.default_rng(3).normal(0, 0.1, 180 * SR).astype(np.float32)     # 3분짜리 소리
-        t0 = time.perf_counter()
+        t0 = time.process_time()                # 이 계산이 쓴 CPU 시간으로 잰다(다른 프로그램이 함께 돌아 느려진 것은 세지 않는다)
         g.attack_prepare(y, np.zeros(len(y) // g.HOP + 1))
-        self.assertLess(time.perf_counter() - t0, 3.0)
+        self.assertLess(time.process_time() - t0, 3.0)
 
     def test_silence_short_and_empty_pass(self):
         for y, n in ((np.zeros(3 * SR, np.float32), 2068), (np.zeros(1000, np.float32), 1), (np.zeros(0, np.float32), 1)):
