@@ -1232,15 +1232,21 @@ def build_charts(a, is_hell):
         made["mus_bias"] = DENSITY_BIAS["musical"]
         steps, made["melody_s"], made["holds"] = musical_steps(a, made["mus_bias"])
         pre["musical"] = to_notes(cut_tail(steps, end))
+    def check(notes, hell, frame_notes, mode):
+        try:
+            final_check(notes, hell, frame_notes, mode)
+        except RuntimeError as e:  # 겹침 검사(check_no_overlap)의 글에는 채보 이름이 없다: 어느 채보인지 붙여서 알린다
+            raise RuntimeError(f"{mode} {e}") from None
+
     charts, labels = {}, {}
     for mode, frame_notes in pre.items():
         charts[mode], labels[mode] = refine_notes_attack(frame_notes, a)
-        final_check(charts[mode], False, frame_notes, mode)
+        check(charts[mode], False, frame_notes, mode)
     if is_hell:
         hell, hell_labels, _ = hell_notes_attack(a, legacy_refine_notes(pre["beat_hard"], a), charts["beat_hard"], end)
         if not hell:  # 폴더를 만들기 전에 거절: 실패한 새 곡이 빈 폴더를 남기지 않게
             raise RuntimeError("Hell 채보가 비었음 (들리는 어택이 없음)")
-        final_check(hell, True, None, "hell")
+        check(hell, True, None, "hell")
         # Hell 곡은 박자 easy·Hell 만 (박자 hard·종합 순위에는 나오지 않게).
         # 리듬 점프는 박자 hard 채보로 만드는데, 리듬 매니아 박자 hard 목록에 안 나오게 같은 채보를 jump 이름으로 둔다
         charts = {"beat": charts["beat"], "hell": hell, "jump": charts["beat_hard"]}
@@ -1283,6 +1289,9 @@ def process(path, out_dir, meta, catalog, seen, skip_existing, labels_dir=None):
     beat, beat_hard = charts["beat"], charts["jump" if is_hell else "beat_hard"]
     musical, hell = charts.get("musical", []), charts.get("hell")
     hard_bias, mus_bias, melody_s, holds = made["hard_bias"], made["mus_bias"], made["melody_s"], made["holds"]
+    if labels_dir:  # 대조용 이름표: 채보 파일에는 적지 않는다. 곡 파일보다 먼저 쓴다(이름표를 못 쓰면 그 곡의 파일은 하나도 바뀌지 않는다)
+        Path(labels_dir).mkdir(parents=True, exist_ok=True)
+        write_json(Path(labels_dir) / f"{sid}.json", {m: [list(p) for p in labs] for m, labs in labels.items()})
     song_dir.mkdir(parents=True, exist_ok=True)  # 분석이 된 곡만 폴더를 만든다
     shutil.copyfile(path, song_dir / audio_name)
     for mode in MODE_NAMES:
@@ -1291,9 +1300,6 @@ def process(path, out_dir, meta, catalog, seen, skip_existing, labels_dir=None):
     for mode, notes in charts.items():
         write_json(song_dir / f"{mode}.json", {"version": VERSION, "mode": mode, "bpm": round(a["bpm"], 1), "notes": notes})
     write_json(song_dir / "grid.json", grid_data(a))
-    if labels_dir is not None:  # 대조용 이름표: 채보 파일에는 적지 않는다
-        Path(labels_dir).mkdir(parents=True, exist_ok=True)
-        write_json(Path(labels_dir) / f"{sid}.json", {m: [list(p) for p in labs] for m, labs in labels.items()})
     kinds = {k3: sum(1 for x in beat if x[3] == k3) for k3 in ("p", "h", "s")}
     hk = {k3: sum(1 for x in beat_hard if x[3] == k3) for k3 in ("p", "h", "q", "s")}
     # 처음 목록에 들어온 곡은 추가 날짜를 적는다 (게임이 2주 동안 New 로 보여 준다)
@@ -1348,6 +1354,16 @@ def main():
 
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    labels_dir = args.labels_dir or None  # 빈 값은 주지 않은 것으로 본다
+    if labels_dir:  # 곡을 분석하기 전에 확인한다
+        if Path(labels_dir).exists() and Path(labels_dir).samefile(out_dir):
+            print("--labels-dir 는 결과 폴더와 다른 폴더여야 합니다 (이름표 파일 <곡id>.json 이 meta.json·index.json 과 섞입니다)")
+            sys.exit(1)
+        try:
+            Path(labels_dir).mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            print(f"--labels-dir 폴더를 만들 수 없습니다: {labels_dir} ({e})")
+            sys.exit(1)
     meta_path = out_dir / "meta.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else {}
     index_path = out_dir / "index.json"
@@ -1372,7 +1388,7 @@ def main():
             if digest in seen_this_run:
                 print(f"  같은 음원이 이미 있어 건너뜀 (= {seen_this_run[digest]})")
                 continue
-            process(f, out_dir, meta, catalog, seen_this_run, args.skip_existing, labels_dir=args.labels_dir)
+            process(f, out_dir, meta, catalog, seen_this_run, args.skip_existing, labels_dir=labels_dir)
         except Exception as e:  # 한 곡이 실패해도 나머지는 계속
             print(f"  ! 실패: {e}")
             failed.append(f.name)
@@ -1384,7 +1400,7 @@ def main():
             s["genre"] = "tango"
     write_json(index_path, {"version": VERSION, "songs": songs})
     print(f"\n완료: {len(songs)}곡 → {index_path}")
-    if failed:  # 목록은 다 쓴 다음에 실패로 끝낸다 (실패한 곡은 옛 파일이 그대로 남는다)
+    if failed:  # 목록은 다 쓴 다음에 실패로 끝낸다 (분석·마지막 검사·이름표 쓰기에서 걸린 곡은 파일이 하나도 바뀌지 않는다)
         print(f"실패한 곡 {len(failed)}개: {failed}")
         sys.exit(1)
     print("songs 폴더를 GitHub 저장소에 올리면 게임에 나옵니다.")
