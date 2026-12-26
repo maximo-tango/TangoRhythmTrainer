@@ -1,6 +1,6 @@
 """songs/index.json 에 있는 곡만 다시 만든다 (음원 폴더 71개를 통째로 돌리지 않는다).
 
-  python tools/regen_listed.py <out_dir> [--only id1,id2] [--generator path/to/tango_chart_maker.py]
+  python tools/regen_listed.py <out_dir> [--only id1,id2] [--generator path/to/tango_chart_maker.py] [--labels-dir 폴더]
 
 index.json 의 md5 와 같은 음원/ 파일만 골라 생성기로 <out_dir> 에 만든다.
 음원/ 에 없는 곡(Hell 곡 등)은 songs/<id>/audio.* 가 같은 md5 이면 그 파일을 임시 폴더에 복사해 쓴다.
@@ -81,6 +81,14 @@ def missing_outputs(ids, out_dir, meta, since):
     return bad
 
 
+def generator_command(generator, files, out, labels_dir=None):
+    """생성기를 부르는 명령줄"""
+    cmd = [sys.executable, generator, *files, "--out", out]
+    if labels_dir:
+        cmd += ["--labels-dir", os.path.abspath(labels_dir)]
+    return cmd
+
+
 def main(argv=None):
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -91,6 +99,7 @@ def main(argv=None):
     ap.add_argument("out_dir")
     ap.add_argument("--only", help="곡 id 쉼표 목록")
     ap.add_argument("--generator", default=os.path.join(ROOT, "tango_chart_maker.py"), help="생성기 경로 (기본: 저장소의 tango_chart_maker.py)")
+    ap.add_argument("--labels-dir", help="생성기에 그대로 넘긴다: 노트마다의 이름표를 이 폴더에 쓴다 (tools/attack_compare.py 용)")
     args = ap.parse_args(argv)
     only = set(args.only.split(",")) if args.only else None
     out = os.path.abspath(args.out_dir)
@@ -130,7 +139,7 @@ def main(argv=None):
             files.append(p)
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
         start = time.time() - 1
-        proc = subprocess.Popen([sys.executable, args.generator, *files, "--out", out], cwd=ROOT, env=env,
+        proc = subprocess.Popen(generator_command(args.generator, files, out, args.labels_dir), cwd=ROOT, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         failed_lines = []
         for raw in proc.stdout:
