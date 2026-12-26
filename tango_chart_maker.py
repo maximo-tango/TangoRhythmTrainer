@@ -29,9 +29,8 @@
              마르카토 박 격자를 박마다 가까운 실제 어택으로 다시 맞추고(루바토에 밀리지 않게),
              노트도 계산한 격자 자리가 아니라 가까운 실제 피아노·반도네온 어택에 붙인다
              마지막으로 노트마다 소리가 커지기 시작하는 자리를 재서 시각을 다듬는다 (어택 시각. attack_time)
-  musical  종합: 박자 hard 리듬(8분·16분)과 멜로디를 골고루 (MUSICAL_BASE 로 easy 걸음도 가능). 길게 이어지는 멜로디는 '길게 눌렀다 떼는' 노트로
-             긴 박자(2박·4박)를 표현한다. 길게 누르는 동안 다른 발은 딛지 않는다(두 발 동시 없음).
-             박 = 마르카토 한 박(한 마디 4박). 2박 = 걸음 하나 길이, 4박 = 걸음 둘 길이
+  musical  종합: 점과 선. 점 = 박자 hard 리듬, 선 = 이어지는 소리가 앞에 나서는 대목(line_steps)에서 걸음마다 긴 노트를 이어서.
+             길게 누르는 동안 다른 발은 딛지 않는다(두 발 동시 없음). 박자 hard 는 같은 대목에서 걸음 박만 남긴다
 
 설치 (처음 한 번)
   pip install librosa soundfile numpy mutagen
@@ -55,6 +54,8 @@
                                  곡 종류: {"곡id": {"genre": "vals"}}  tango(기본)·vals·milonga
                                  바리아시온 구간: {"곡id": {"variacion": [["2:24", "2:47"]]}}
                                    → 박자 hard·종합에서 그 구간을 16분 연타로 채운다 (빠른 음 줄기는 분석으로 잘 안 잡힌다)
+                                 선·점 구간: {"곡id": {"lines": [["1:03", "1:27"]], "points": [["0:33", "0:39"]]}}
+                                   → 자동으로 찾은 선 구간을 고친다. "lines_only": true 면 적은 것만 쓴다
 
 곡 이름·악단·가수·연도는 음원 태그에서 읽는다. 틀리면 songs/meta.json 에 적고 다시 실행한다
 (분석은 다시 하지 않으려면 --skip-existing).
@@ -130,10 +131,10 @@ LEVEL_MAX = 5.0                 # 난이도 상한 (공홈 rhythm-engine chartLe
 DENSITY_BIAS = {"beat_hard": 0.0, "musical": 0.0}  # 8분·16분 칸을 딛는 문턱 낮추기(0 = SLOT_COST 그대로). 곡마다 난이도를 맞추지 않는다 (2026-12-20)
 FILL_FROM = 0.9                 # bias 가 이보다 크면 소리가 약한 8분·16분 자리도 채운다 (어택만으로 목표에 못 미치는 곡)
 FILL_SPAN = 0.3                 # FILL_FROM 부터 이만큼 올리면 소리 없는 자리까지 다 채운다
-MELODY_MIN_S = 0.45             # 멜로디 노트 최소 길이(초)
-MELODY_MAX_SHARE = 0.40         # 종합: 곡 전체에서 멜로디(길게) 노트가 차지하는 최대 비율
-MELODY_GAP_BEATS = 0.9          # 종합: 멜로디 노트 사이는 한 박쯤 띄운다 (조금 모자란 한 박까지 봐준다)
-MELODY_PER_PHRASE = 2           # 종합: 한 프레이즈(4마디)에 멜로디 노트 최대 개수
+LINE_ATTACK_MAX = 0.65          # 선 구간: 박마다의 어택 세기(pb, 5박 평균)가 이보다 약하고
+LINE_SUSTAIN_MIN = 0.45         # 선 구간: 바이올린·보컬 음역의 이어지는 세기(5박 평균)가 이보다 크면 선 (운영자의 한 키 녹음 다섯 곡으로 고름, 2026-12-26)
+LINE_MIN_STEPS = 4              # 선 구간: 이만큼의 걸음이 이어질 때만 (손으로 적은 구간은 예외)
+LINE_EDGE_S = 0.08              # 선 구간의 끝 걸음에 있는 점은 남긴다: 구간을 이만큼 앞으로 당겨서 본다
 HELL_MIN = 0.15                 # Hell: 어택 세기(pb)가 이 이상이고
 HELL_RISE = 0.08                # Hell: 소리가 커지는 빠르기(곡의 센 어택 대비)가 이 이상인 자리를 모두 딛는다 (여린 어택도 꽤. 판정이 엄격해서 밀도는 중간으로. 커지는 비탈을 찾은 어택만이라 박자는 음악에 붙는다)
 HELL_BASE_RISE = 0.05           # Hell: 박자 hard 노트도 커지는 빠르기가 이보다 작으면(들리는 어택이 없으면) 뺀다
@@ -165,7 +166,6 @@ KEEP_GAP_MS = 120               # Hell 밖: 이웃한 두 노트 시작 사이 �
 assert ATTACK_PB_MIN <= HELL_MIN, "ATTACK_PB_MIN 이 HELL_MIN 보다 크면 Hell 의 봉우리 노트가 격자 노트 취급이 된다"
 assert MIN_GAP_MS - ((ATTACK_PB_NEAR + 0.5) * 1000 * HOP / SR - ATTACK_BAND_NEAR_MS + ATTACK_SHIFT_MS) >= KEEP_GAP_MS, \
     "프레임 시각으로 되돌려도 간격이 KEEP_GAP_MS 에 못 미칠 수 있다 (MIN_GAP_MS·ATTACK_PB_NEAR·한도·평균 자리 상수가 묶여 있다)"
-MUSICAL_BASE = "hard"            # 종합: 멜로디를 얹을 박자 채보 ("hard" 8분·16분 리듬 / "easy" 기본 걸음)
 
 
 # ── 곡 정보 ──────────────────────────────────────────────────
@@ -1069,17 +1069,10 @@ MEL_HOP = 512
 
 
 def melody_bands(y_h):
-    """멜로디 악기 음역별 크로마·세기·어택
-    high: 바이올린·보컬 (G3~C7)   low: 콘트라베이스 (E1~G3)"""
-    out = {}
-    for name, fmin, n_oct in (("high", librosa.note_to_hz("G3"), 4), ("low", librosa.note_to_hz("E1"), 2)):
-        C = np.abs(librosa.cqt(y_h, sr=SR, hop_length=MEL_HOP, fmin=fmin, n_bins=12 * n_oct, bins_per_octave=12))
-        chroma = librosa.feature.chroma_cqt(C=C, sr=SR, hop_length=MEL_HOP, n_chroma=12)
-        energy = C.sum(axis=0)
-        energy = energy / (np.percentile(energy, 95) + 1e-9)
-        attack = robust_norm(librosa.onset.onset_strength(S=librosa.amplitude_to_db(C), sr=SR, hop_length=MEL_HOP))
-        out[name] = (chroma, energy, attack)
-    return out
+    """바이올린·보컬 음역(G3~C7)의 크로마와 이어지는 세기"""
+    C = np.abs(librosa.cqt(y_h, sr=SR, hop_length=MEL_HOP, fmin=librosa.note_to_hz("G3"), n_bins=48, bins_per_octave=12))
+    energy = C.sum(axis=0)
+    return {"high": (librosa.feature.chroma_cqt(C=C, sr=SR, hop_length=MEL_HOP, n_chroma=12), energy / (np.percentile(energy, 95) + 1e-9))}
 
 
 def _frames(t0, t1):
@@ -1088,126 +1081,82 @@ def _frames(t0, t1):
     return a, b
 
 
-def hold_beats(a):
-    """길게 누르기의 길이(박 수, 긴 것부터). 발스는 한 마디 3박·두 마디 6박"""
-    return (6, 3) if a.get("meter", 2) == 3 else (4, 2)
+def beats_to_line_steps(a, x, ok=None):
+    """박마다 선인지(x) → 걸음마다 선인지. 한 박짜리 빈틈은 메우고, LINE_MIN_STEPS 보다 짧은 구간은 버린다.
+    ok = 선이 될 수 있는 박(바리아시온과 음악이 끝난 뒤는 아니다): 빈틈을 메울 때도 지킨다"""
+    ok = np.ones(len(x), dtype=bool) if ok is None else np.asarray(ok, dtype=bool)
+    x = np.array(x, dtype=bool) & ok
+    for i in range(1, len(x) - 1):
+        if ok[i] and not x[i] and x[i - 1] and x[i + 1]:
+            x[i] = True
+    at = np.searchsorted(a["fine"], a["pulses"] - 1e-6)
+    steps = np.array([k1 > k0 and bool(x[k0:k1].all()) for k0, k1 in zip(at, at[1:])], dtype=bool)
+    for j, e in line_spans(steps):
+        if e - j < LINE_MIN_STEPS:
+            steps[j:e] = False
+    return steps
 
 
-def melody_runs(a):
-    """길게 버티는 멜로디 음 [(점수, 시작초, 끝초, 박 수 2|4, 발스 3|6)]
-    한 박씩 보면서, 같은 음(크로마)이 이어지고 · 세기가 줄지 않고(피아노처럼 꺼지지 않고)
-    · 중간에 새 어택이 없으면 '버티는 음'으로 본다"""
-    fine = a["fine"]
-    cands = []
-    for band, (chroma, energy, attack) in a["melody_bands"].items():
-        nb = len(fine) - 1
-        pc = np.zeros(nb, dtype=int)
-        share = np.zeros(nb)
-        en = np.zeros(nb)
-        vec = np.zeros((nb, 12))
-        for i in range(nb):
-            f0, f1 = _frames(fine[i], fine[i + 1])
-            v = chroma[:, f0:f1].mean(axis=1)
-            vec[i] = v / (np.linalg.norm(v) + 1e-9)
-            pc[i] = int(np.argmax(v))
-            share[i] = float(v.max() / (v.sum() + 1e-9))
-            en[i] = float(energy[f0:f1].mean())
-        for i in range(nb):
-            for k in hold_beats(a):
-                if i + k > nb:
-                    continue
-                seg = range(i, i + k)
-                if any(pc[j] != pc[i] for j in seg):
-                    continue
-                if min(float(vec[i] @ vec[j]) for j in seg) < 0.85:
-                    continue
-                if min(en[j] for j in seg) < 0.25 or min(share[j] for j in seg) < 0.16:
-                    continue
-                # 꺼지지 않는 소리: 마지막 박 세기가 첫 박의 60% 이상 (피아노는 금방 줄어든다)
-                if en[i + k - 1] < 0.6 * en[i]:
-                    continue
-                # 중간 박에 새 어택이 크면 다른 음(반도네온·피아노 연타)
-                f0, _ = _frames(fine[i], fine[i + 1])
-                head = float(attack[max(0, f0 - 2):f0 + 3].max())
-                inner = max(float(attack[max(0, _frames(fine[j], fine[j])[0] - 1):_frames(fine[j], fine[j])[0] + 2].max())
-                            for j in range(i + 1, i + k))
-                if inner > max(0.55, 1.2 * head):
-                    continue
-                swell = en[i + k - 1] / (en[i] + 1e-9)  # 활·비브라토는 커지기도 한다
-                score = k * float(np.mean(share[i:i + k])) * float(np.mean(en[i:i + k])) * min(1.5, swell)
-                if band == "low":
-                    score *= 0.9
-                cands.append((score, float(fine[i]), float(fine[i + k]), k))
-                break  # 4박이 되면 2박은 따로 넣지 않는다
-    return cands
+def line_spans(steps):
+    """걸음마다 선인지 → [(첫 걸음, 끝 걸음 다음)]"""
+    edge = np.flatnonzero(np.diff(np.concatenate([[False], steps, [False]]).astype(int)))
+    return [(int(j), int(e)) for j, e in zip(edge[::2], edge[1::2])]
+
+
+def line_steps(a):
+    """걸음(pulses[j] ~ pulses[j+1])마다 선인지. 선 = 때리는 소리가 약하고 이어지는 소리가 큰 대목.
+    손으로 적은 구간이 이긴다: points(점) > lines(선) > variacion(점) > 소리로 찾은 것"""
+    fine, pulses = a["fine"], a["pulses"]
+    within = lambda t, ranges: any(v0 <= t < v1 for v0, v1 in ranges or [])  # noqa: E731
+    if a.get("lines_only"):
+        steps = np.zeros(max(0, len(pulses) - 1), dtype=bool)
+    else:
+        sustain = a["melody_bands"]["high"][1]
+        att = np.array([strength_at(a["pb"], t) for t in fine[:-1]])
+        sus = np.array([float(sustain[slice(*_frames(t0, t1))].mean()) if _frames(t0, t1)[0] < len(sustain) else 0.0
+                        for t0, t1 in zip(fine, fine[1:])])
+        w = 7 if a.get("meter", 2) == 3 else 5
+        smooth = lambda v: np.convolve(np.pad(v, w // 2, mode="edge"), np.full(w, 1 / w), "valid")  # noqa: E731
+        x = (smooth(att) < LINE_ATTACK_MAX) & (smooth(sus) > LINE_SUSTAIN_MIN)
+        ok = np.array([t1 <= a["sound_end"] and not within(t0, a.get("variacion")) for t0, t1 in zip(fine, fine[1:])])
+        steps = beats_to_line_steps(a, x, ok)
+    for j, t in enumerate(pulses[:-1]):
+        if within(t, a.get("points")):
+            steps[j] = False
+        elif within(t, a.get("lines")) and t < a["sound_end"] - MIN_GAP_MS / 1000:  # 음악 끝에 걸린 토막은 만들지 않는다
+            steps[j] = True
+    return steps
+
+
+def in_lines(a, spans, t):
+    return any(a["pulses"][j] - LINE_EDGE_S <= t < a["pulses"][e] - LINE_EDGE_S for j, e in spans)
+
+
+def thin_in_lines(a, steps):
+    """박자 hard: 선 구간에서는 걸음 박(p)만 남긴다"""
+    spans = line_spans(line_steps(a))
+    return [st for st in steps if st[1] == "p" or not in_lines(a, spans, st[0])]
 
 
 def musical_steps(a, bias=0.0):
-    """종합: 박자 hard 리듬 + 길게 누르는 멜로디 노트(2박·4박)"""
-    pulses, fine = a["pulses"], a["fine"]
-    beat = float(np.median(np.diff(fine)))  # 마르카토 한 박
-
-    def nearest_beat(t):
-        return int(np.argmin(np.abs(fine - t)))
-
-    # 바이올린·콘트라베이스·보컬처럼 버티는 음 → 박에 맞춘 2박 또는 4박 노트
-    cands = melody_runs(a)
-    cands.sort(reverse=True)
-
-    # 골고루: 곡 전체 비율과 프레이즈(4마디 = 걸음 8개)마다 개수를 제한
-    phrase_len = beat * 8 * a.get("meter", 2)
-    budget = a["duration"] * MELODY_MAX_SHARE
-    per_phrase = {}
-    chosen = []
-    var = a.get("variacion") or []
-    for score, s, e, k in cands:
-        if any(s < v1 and e > v0 for v0, v1 in var):
-            continue  # 바리아시온은 16분 연타로 딛는다
-        if budget <= 0:
-            break
-        ph = int((s - fine[0]) // phrase_len)
-        if per_phrase.get(ph, 0) >= MELODY_PER_PHRASE:
-            continue
-        # 앞뒤 멜로디 노트와 최소 한 박은 띄운다 (그 사이 걸음이 들어간다)
-        if any(s < ce + beat * MELODY_GAP_BEATS and e > cs - beat * MELODY_GAP_BEATS for cs, ce, _ in chosen):
-            continue
-        chosen.append((s, e, k))
-        per_phrase[ph] = per_phrase.get(ph, 0) + 1
-        budget -= e - s
-    # 박 격자에서 고른 시작·끝을 가까운 실제 어택에 붙인다 (끝 = 다음 발을 딛는 순간)
-    snapped = []
-    for cs, ce, k in chosen:
-        cs2 = nearest_attack(a["hit"], cs, SNAP_MS / 1000) or cs
-        ce2 = nearest_attack(a["hit"], ce, SNAP_MS / 1000) or ce
-        snapped.append((cs2, ce2, k) if ce2 - cs2 > beat else (cs, ce, k))
-    chosen = sorted(c for c in snapped if audible(a, c[0], melody=True))  # 붙인 뒤에도 소리 없는 시작은 뺀다 (budget·per_phrase 는 그대로)
-    if a.get("meter", 2) == 3:  # 발스는 박이 짧아, 어택에 붙인 뒤 앞 멜로디 노트의 끝과 너무 가까워질 수 있다: 뒤의 것을 뺀다
-        apart = []
-        for c in chosen:
-            if not apart or c[0] - apart[-1][1] >= MIN_GAP_MS / 1000:
-                apart.append(c)
-        chosen = apart
-
-    out = []
-    base = beat_steps_hard(a, bias) if MUSICAL_BASE == "hard" else beat_steps(a, extras=True)
-    for st in base:
-        # 길게 누르는 동안(시작~끝)은 다른 발을 딛지 않는다. 끝나는 박에서 다음 걸음
-        near_end = [ce for cs, ce, _ in chosen if abs(st[0] - ce) < 0.08]
-        if near_end:  # 길게 누른 노트가 끝나는 박: 끝나는 순간에 맞춰 다음 발
-            if not audible(a, near_end[0]):
-                continue  # 옮긴 자리가 들리지 않으면 이 걸음은 딛지 않는다
-            st = (near_end[0],) + tuple(st[1:])
-        elif any(cs - MIN_GAP_MS / 1000 < st[0] < ce + MIN_GAP_MS / 1000 for cs, ce, _ in chosen):
-            continue
-        if out and st[0] - out[-1][0] < MIN_GAP_MS / 1000:
-            continue
-        out.append(st)
-    for cs, ce, k in chosen:
-        i = nearest_beat(cs)
-        accent = any(abs(cs - p) < 0.03 and is_bar_start(a, j) for j, p in enumerate(pulses))
-        out.append((cs, "m", accent, ce))
-    out.sort(key=lambda x: x[0])
-    return out, sum(ce - cs for cs, ce, _ in chosen), {k: sum(1 for c in chosen if c[2] == k) for k in sorted(hold_beats(a))}
+    """종합: 점(박자 hard 리듬) + 선(선 구간에서 걸음마다 긴 노트를 이어서) → (걸음, 선의 길이 합(초), 선 구간 수)"""
+    pulses = a["pulses"]
+    spans = line_spans(line_steps(a))
+    holds = []
+    for j0, j1 in spans:
+        starts = [nearest_attack(a["hit"], pulses[j], SNAP_MS / 1000) or float(pulses[j]) for j in range(j0, j1)]
+        for i, t in enumerate(starts):
+            if audible(a, t, melody=True):
+                holds.append([t, "m", is_bar_start(a, j0 + i), starts[i + 1] if i + 1 < len(starts) else float(pulses[j1])])
+    # 점: 선 구간 안과, 선이 시작하기 바로 앞(MIN_GAP_MS)은 비운다. 선이 끝나는 걸음의 점은 남긴다
+    out = [st for st in beat_steps_hard(a, bias) if not in_lines(a, spans, st[0])
+           and not any(0 <= h[0] - st[0] < MIN_GAP_MS / 1000 for h in holds)]
+    for h in holds:  # 구간의 마지막 긴 노트는 그 걸음에 점이 있으면 그 점에서 끝난다
+        ends = [st[0] for st in out if h[0] < st[0] and abs(st[0] - h[3]) <= LINE_EDGE_S]
+        if ends:
+            h[3] = ends[0]
+    out = sorted(out + [tuple(h) for h in holds], key=lambda x: x[0])
+    return out, sum(h[3] - h[0] for h in holds), len(spans)
 
 
 def check_no_overlap(notes):
@@ -1333,12 +1282,15 @@ def build_charts(a, is_hell):
     프레임 시각 채보를 모드마다 한 번 만들고 새 시각은 거기서 한 번만 계산한다(새 시각을 다시 넣지 않는다).
     Hell 은 옛 계산으로 노트를 고르고 시각만 새로 쓴다. 마지막 검사에 걸리면 ValueError·RuntimeError."""
     end = a["sound_end"]
-    made = {"hard_bias": DENSITY_BIAS["beat_hard"], "mus_bias": 0.0, "melody_s": 0.0, "holds": {2: 0, 4: 0}}
+    made = {"hard_bias": DENSITY_BIAS["beat_hard"], "mus_bias": 0.0, "melody_s": 0.0, "lines": 0}
     pre = {"beat": to_notes(cut_tail(beat_steps(a), end)),
-           "beat_hard": to_notes(cut_tail(beat_steps_hard(a, made["hard_bias"]), end))}
+           "beat_hard": beat_steps_hard(a, made["hard_bias"])}
+    if not is_hell:  # Hell 곡(Hell 의 노트 고르기·리듬 점프)은 선을 쓰지 않는다
+        pre["beat_hard"] = thin_in_lines(a, pre["beat_hard"])
+    pre["beat_hard"] = to_notes(cut_tail(pre["beat_hard"], end))
     if not is_hell:  # Hell 곡은 종합 채보를 내놓지 않으니 만들지 않는다
         made["mus_bias"] = DENSITY_BIAS["musical"]
-        steps, made["melody_s"], made["holds"] = musical_steps(a, made["mus_bias"])
+        steps, made["melody_s"], made["lines"] = musical_steps(a, made["mus_bias"])
         pre["musical"] = to_notes(cut_tail(steps, end))
     def check(notes, hell, frame_notes, mode):
         try:
@@ -1392,12 +1344,15 @@ def process(path, out_dir, meta, catalog, seen, skip_existing, labels_dir=None):
     t0 = time.time()
     meter = meter_of(info)
     a = analyze(path, meter=3) if meter == 3 else analyze(path)
-    a["variacion"] = parse_ranges((meta.get(sid) or {}).get("variacion"))
+    own = meta.get(sid) or {}
+    for key in ("variacion", "lines", "points"):
+        a[key] = parse_ranges(own.get(key))
+    a["lines_only"] = bool(own.get("lines_only"))
     is_hell = bool((meta.get(sid) or {}).get("hell"))
     charts, labels, made = build_charts(a, is_hell)  # 마지막 검사까지 한다. 걸리면 여기서 멈춰 파일을 하나도 쓰지 않는다
     beat, beat_hard = charts["beat"], charts["jump" if is_hell else "beat_hard"]
     musical, hell = charts.get("musical", []), charts.get("hell")
-    hard_bias, mus_bias, melody_s, holds = made["hard_bias"], made["mus_bias"], made["melody_s"], made["holds"]
+    hard_bias, mus_bias, melody_s, n_lines = made["hard_bias"], made["mus_bias"], made["melody_s"], made["lines"]
     if labels_dir:  # 대조용 이름표: 채보 파일에는 적지 않는다. 곡 파일보다 먼저 쓴다(이름표를 못 쓰면 그 곡의 파일은 하나도 바뀌지 않는다)
         Path(labels_dir).mkdir(parents=True, exist_ok=True)
         write_json(Path(labels_dir) / f"{sid}.json", {m: [list(p) for p in labs] for m, labs in labels.items()})
@@ -1429,7 +1384,7 @@ def process(path, out_dir, meta, catalog, seen, skip_existing, labels_dir=None):
     print(
         f"  {sid}: 걸음 {a['bpm']:.0f}/분 · 박자 easy {len(beat)}개(기본 {kinds['p']}·반박자 {kinds['h']}·싱커 {kinds['s']})"
         f" · hard {len(beat_hard)}개(8분 {hk['h']}·16분 {hk['q']}·싱커 {hk['s']})"
-        + ("" if is_hell else f" · 종합 {len(musical)}개(길게 {'·'.join(f'{k}박 {v}' for k, v in holds.items())}, {melody_s:.0f}초)")
+        + ("" if is_hell else f" · 종합 {len(musical)}개(선 구간 {n_lines}곳, {melody_s:.0f}초)")
         + f" · 난이도 hard {chart_level(beat_hard)}({hard_bias:+.2f})"
         + ("" if is_hell else f" 종합 {chart_level(musical)}({mus_bias:+.2f})")
         + (f" · Hell {len(hell)}개 난이도 {chart_level(hell)}" if hell else "")

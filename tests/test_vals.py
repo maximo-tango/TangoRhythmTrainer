@@ -99,22 +99,14 @@ class TestValsChart(unittest.TestCase):
         self.assertGreaterEqual(sum(n[4] for n in down), len(down) - 2)
         self.assertEqual(sum(n[4] for n in hell), sum(n[4] for n in down))
 
-    def test_holds_are_one_or_two_bars(self):
-        self.assertEqual(T.hold_beats(self.a), (6, 3))
-        a = dict(self.a)
-        with mock.patch.object(T, "melody_runs", return_value=[(1.0, float(a["fine"][30]), float(a["fine"][33]), 3)]):
-            notes = T.build_charts(a, False)[0]["musical"]
-        held = [n for n in notes if n[3] == "m"]
-        self.assertEqual(len(held), 1)
-        self.assertAlmostEqual((held[0][2] - held[0][0]) / 1000, 3 * BEAT, delta=0.05)
-
-    def test_a_hold_too_close_to_the_previous_one_is_dropped(self):
+    def test_lines_are_one_bar_holds(self):
         f = self.a["fine"]
-        runs = [(2.0, float(f[30]), float(f[33]), 3), (1.0, float(f[33]) + 0.1, float(f[36]), 3)]
-        with mock.patch.object(T, "melody_runs", return_value=runs), mock.patch.object(T, "nearest_attack", return_value=None), \
-                mock.patch.object(T, "MELODY_GAP_BEATS", 0.1):
-            steps = T.musical_steps(self.a)[0]
-        self.assertEqual(sum(st[1] == "m" for st in steps), 1)
+        notes = T.build_charts(dict(self.a, lines=[(float(f[30]) - 0.1, float(f[42]) - 0.1)], lines_only=True), False)[0]["musical"]
+        held = [n for n in notes if n[3] == "m"]
+        self.assertEqual(len(held), 4)
+        for n in held:
+            self.assertAlmostEqual((n[2] - n[0]) / 1000, 3 * BEAT, delta=0.05)
+            self.assertEqual(n[4], 1)
 
 
 class TestBarSlots(unittest.TestCase):

@@ -36,8 +36,13 @@ def load(path):
 def frame_charts(a):
     end = a["sound_end"]
     return {"beat": g.to_notes(g.cut_tail(g.beat_steps(a), end)),
-            "beat_hard": g.to_notes(g.cut_tail(g.beat_steps_hard(a, g.DENSITY_BIAS["beat_hard"]), end)),
+            "beat_hard": g.to_notes(g.cut_tail(g.thin_in_lines(a, g.beat_steps_hard(a, g.DENSITY_BIAS["beat_hard"])), end)),
             "musical": g.to_notes(g.cut_tail(g.musical_steps(a, g.DENSITY_BIAS["musical"])[0], end))}
+
+
+def full_hard(a):
+    """선 구간에서 솎지 않은 박자 hard: Hell 곡이 쓴다"""
+    return g.to_notes(g.cut_tail(g.beat_steps_hard(a, g.DENSITY_BIAS["beat_hard"]), a["sound_end"]))
 
 
 def snapshot(folder):
@@ -51,6 +56,7 @@ class AnalysisAndChartsTest(unittest.TestCase):
         cls.wav = made_wav(cls.tmp.name)
         cls.a = g.analyze(cls.wav)
         cls.a["variacion"] = []
+        cls.a["lines"] = [tuple(cls.a["pulses"][[3, 6]] - 0.1)]   # 걸음 3·4·5 는 선
         cls.pre = frame_charts(cls.a)
 
     @classmethod
@@ -78,14 +84,14 @@ class AnalysisAndChartsTest(unittest.TestCase):
 
     def test_hell_song_every_chart_and_label(self):
         charts, labels, _ = g.build_charts(self.a, True)
-        for mode, frame in (("beat", self.pre["beat"]), ("jump", self.pre["beat_hard"])):
+        for mode, frame in (("beat", self.pre["beat"]), ("jump", full_hard(self.a))):
             self.assertEqual((charts[mode], labels[mode]), g.refine_notes_attack(frame, self.a), mode)
         self.assertTrue({lab for lab, _ in labels["hell"]} - {"base"})           # Hell 에만 있는 봉우리 노트도 있다
 
     def test_the_old_calculation_sees_only_the_frame_chart(self):
         with mock.patch.object(g, "legacy_refine_notes", wraps=g.legacy_refine_notes) as lrn:
             g.build_charts(self.a, True)
-        self.assertEqual([c.args[0] for c in lrn.call_args_list], [self.pre["beat_hard"]])
+        self.assertEqual([c.args[0] for c in lrn.call_args_list], [full_hard(self.a)])
 
     def test_old_slope_curve_is_still_made_from_the_percussive_part(self):
         y, _ = librosa.load(self.wav, sr=g.SR, mono=True, offset=g.gapless_skip(self.wav))
@@ -107,18 +113,19 @@ class AnalysisAndChartsTest(unittest.TestCase):
     def test_ordinary_song(self):
         charts, labels, made = g.build_charts(self.a, False)
         self.assertEqual((sorted(charts), sorted(labels)), (["beat", "beat_hard", "musical"],) * 2)
-        self.assertEqual(sorted(made), ["hard_bias", "holds", "melody_s", "mus_bias"])
+        self.assertEqual(sorted(made), ["hard_bias", "lines", "melody_s", "mus_bias"])
         self.assertGreater(len(charts["beat"]), 10)
         self.assertTrue(any(n[2] for n in charts["musical"]))  # 긴 노트가 있다
+        self.assertLess(len(self.pre["beat_hard"]), len(full_hard(self.a)))   # 선 구간에서 솎였다
         for mode, frame in self.pre.items():
             self.assertEqual((charts[mode], labels[mode]), g.refine_notes_attack(frame, self.a))
 
     def test_hell_song(self):
         charts, labels, _ = g.build_charts(self.a, True)
         self.assertEqual((sorted(charts), sorted(labels)), (["beat", "hell", "jump"],) * 2)
-        jump = g.refine_notes_attack(self.pre["beat_hard"], self.a)[0]
+        jump = g.refine_notes_attack(full_hard(self.a), self.a)[0]
         self.assertEqual(charts["jump"], jump)
-        want = g.hell_notes_attack(self.a, g.legacy_refine_notes(self.pre["beat_hard"], self.a), jump, self.a["sound_end"])
+        want = g.hell_notes_attack(self.a, g.legacy_refine_notes(full_hard(self.a), self.a), jump, self.a["sound_end"])
         self.assertEqual((charts["hell"], labels["hell"]), (want[0], want[1]))
         self.assertGreater(len(charts["hell"]), 10)
 
@@ -126,16 +133,16 @@ class AnalysisAndChartsTest(unittest.TestCase):
         with mock.patch.object(g, "refine_notes_attack", wraps=g.refine_notes_attack) as rna, \
                 mock.patch.object(g, "hell_notes_attack", wraps=g.hell_notes_attack) as hna:
             charts, _, _ = g.build_charts(self.a, True)
-        self.assertEqual([c.args[0] for c in rna.call_args_list], [self.pre["beat"], self.pre["beat_hard"]])
+        self.assertEqual([c.args[0] for c in rna.call_args_list], [self.pre["beat"], full_hard(self.a)])
         (a, legacy, jump, end), = [c.args for c in hna.call_args_list]
-        self.assertEqual(legacy, g.legacy_refine_notes(self.pre["beat_hard"], self.a))   # 고르기는 옛 시각으로
+        self.assertEqual(legacy, g.legacy_refine_notes(full_hard(self.a), self.a))   # 고르기는 옛 시각으로
         self.assertEqual((jump, end), (charts["jump"], self.a["sound_end"]))
 
     def test_every_chart_goes_through_the_final_check(self):
         with mock.patch.object(g, "final_check", wraps=g.final_check) as fc:
             charts, _, _ = g.build_charts(self.a, True)
         self.assertEqual([(c.args[1], c.args[2]) for c in fc.call_args_list],
-                         [(False, self.pre["beat"]), (False, self.pre["beat_hard"]), (True, None)])
+                         [(False, self.pre["beat"]), (False, full_hard(self.a)), (True, None)])
         self.assertEqual(fc.call_args_list[-1].args[0], charts["hell"])
         with mock.patch.object(g, "final_check", wraps=g.final_check) as fc:
             charts, _, _ = g.build_charts(self.a, False)                         # 보통 곡: 긴 노트가 있는 종합 채보까지 모두, 제 프레임 시각 채보와 함께
