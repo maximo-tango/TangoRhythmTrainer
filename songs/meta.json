@@ -70,5 +70,7 @@
   "francisco-canaro-milonga-criolla": { "title": "Milonga Criolla", "orchestra": "Francisco Canaro", "singer": "Roberto Maida", "year": "", "genre": "milonga" },
   "francisco-canaro-milonga-brava": { "title": "Milonga Brava", "orchestra": "Francisco Canaro", "singer": "Roberto Maida", "year": "", "genre": "milonga" },
   "francisco-canaro-silueta-portena": { "title": "Silueta Porteña", "orchestra": "Francisco Canaro", "singer": "Roberto Maida", "year": "1936", "genre": "milonga" },
-  "francisco-canaro-milonga-sentimental": { "title": "Milonga Sentimental", "orchestra": "Francisco Canaro", "singer": "Ernesto Famá", "year": "", "genre": "milonga" }
+  "francisco-canaro-milonga-sentimental": { "title": "Milonga Sentimental", "orchestra": "Francisco Canaro", "singer": "Ernesto Famá", "year": "", "genre": "milonga" },
+  "francisco-canaro-noche-de-estrellas": { "title": "Noche de Estrellas", "orchestra": "Francisco Canaro", "singer": "Ernesto Famá", "year": "", "genre": "vals" },
+  "juan-d-arienzo-mentias": { "title": "Mentías", "orchestra": "Juan D'Arienzo", "singer": "연주곡", "year": "1937", "genre": "vals" }
 }
