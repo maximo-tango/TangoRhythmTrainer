@@ -100,6 +100,8 @@ AUDIO_EXT = {".mp3", ".m4a", ".ogg", ".wav", ".flac"}
 
 # ── 튜닝 값 (곡이 이상하게 나오면 여기서 조절) ───────────────────
 FINE_BPM_RANGE = (95.0, 190.0)  # 마르카토 박(4로 치는 박) 빠르기 범위
+VALS_BEAT_RANGE = (0.24, 0.42)   # 발스: 4분음표 박 간격(초)의 범위
+VALS_SLIP = 2.0                 # 발스: 마디 첫 박의 자리를 옮기는 벌점 (저음 세기 차이가 여덟 마디쯤 이어져야 옮긴다)
 PAUSE_STRENGTH = 0.10           # 기본 걸음: 이보다 약하고 조용하면 쉰다
 HALF_MIN = 0.45                 # 반박자: 최소 세기
 HALF_REL = 0.85                 # 반박자: 앞뒤 걸음 세기 평균에 대한 비율
@@ -130,6 +132,7 @@ FILL_FROM = 0.9                 # bias 가 이보다 크면 소리가 약한 8�
 FILL_SPAN = 0.3                 # FILL_FROM 부터 이만큼 올리면 소리 없는 자리까지 다 채운다
 MELODY_MIN_S = 0.45             # 멜로디 노트 최소 길이(초)
 MELODY_MAX_SHARE = 0.40         # 종합: 곡 전체에서 멜로디(길게) 노트가 차지하는 최대 비율
+MELODY_GAP_BEATS = 0.9          # 종합: 멜로디 노트 사이는 한 박쯤 띄운다 (조금 모자란 한 박까지 봐준다)
 MELODY_PER_PHRASE = 2           # 종합: 한 프레이즈(4마디)에 멜로디 노트 최대 개수
 HELL_MIN = 0.15                 # Hell: 어택 세기(pb)가 이 이상이고
 HELL_RISE = 0.08                # Hell: 소리가 커지는 빠르기(곡의 센 어택 대비)가 이 이상인 자리를 모두 딛는다 (여린 어택도 꽤. 판정이 엄격해서 밀도는 중간으로. 커지는 비탈을 찾은 어택만이라 박자는 음악에 붙는다)
@@ -539,6 +542,44 @@ def refine_notes_attack(notes, a):
     return out, labels
 
 
+def meter_of(info):
+    """걸음 하나에 든 박 수: 발스 3(한 마디 = 걸음 하나), 그 밖 2(마르카토 박 둘). 곡 정보의 genre 로 정한다"""
+    return 3 if (info or {}).get("genre") == "vals" else 2
+
+
+def track_vals_beats(onset_env, duration):
+    """발스의 4분음표 박(1분에 145~250)을 찾는다. 그 간격과 세 배(한 마디)에서 어택이 함께 되풀이되는 빠르기를 고른다"""
+    ac = librosa.autocorrelate(onset_env - onset_env.mean(), max_size=int(1.5 * SR / HOP))
+    at = lambda sec: np.interp(sec * SR / HOP, np.arange(len(ac)), ac)  # noqa: E731
+    periods = np.arange(*VALS_BEAT_RANGE, 0.002)
+    step = float(periods[int(np.argmax(at(periods) + 0.5 * at(2 * periods) + at(3 * periods)))])
+    _, frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=SR, hop_length=HOP, bpm=60.0 / step, tightness=100)
+    beats = librosa.frames_to_time(frames, sr=SR, hop_length=HOP)
+    if len(beats) < 12:
+        raise RuntimeError("박자를 충분히 찾지 못했습니다")
+    step = float(np.median(np.diff(beats)))
+    head = np.arange(beats[0] - step, 0.05, -step)[::-1]
+    tail = np.arange(beats[-1] + step, duration - 0.3, step)
+    return np.concatenate([head, beats, tail]), 60.0 / step
+
+
+def vals_downbeats(strength):
+    """박마다의 저음 세기 → 마디 첫 박의 번호들. 셋마다 하나씩이 기본이고, 자리가 오래 어긋날 때만 옮긴다
+    (박 추적이 한 박을 놓치거나 음악이 멈칫하면 첫 박의 자리가 바뀐다). 자리를 옮기는 데 VALS_SLIP 만큼의 벌점"""
+    s = np.asarray(strength, dtype=float)
+    s = s - s.mean()
+    score, back = np.zeros(3), []                         # 상태 = 마디 안 자리(0 = 첫 박)
+    score[0] = s[0]
+    for x in s[1:]:
+        prev = np.array([[score[k] - (0.0 if (k + 1) % 3 == j else VALS_SLIP) for k in range(3)] for j in range(3)])
+        back.append(prev.argmax(axis=1))
+        score = prev.max(axis=1) + np.array([x, 0.0, 0.0])
+    pos = [int(np.argmax(score))]
+    for b in reversed(back):
+        pos.append(int(b[pos[-1]]))
+    return np.array([i for i, k in enumerate(reversed(pos)) if k == 0], dtype=int)
+
+
 def refine_beats(beats, env):
     """박 추적은 박 간격을 고르게 펴서 실제 어택보다 늦거나 이르다. 박마다 가까운 실제 어택으로 옮긴다.
     옮긴 뒤 앞뒤 박 간격이 원래의 60%보다 좁아지면 그 박은 그대로 둔다."""
@@ -580,7 +621,8 @@ def gapless_skip(path):
     return 0.0
 
 
-def analyze(path):
+def analyze(path, meter=2):
+    """음원 분석. meter 3 = 발스: fine 은 4분음표 박, pulses 는 마디 첫 박이 된다"""
     y, _ = librosa.load(str(path), sr=SR, mono=True, offset=gapless_skip(path))
     duration = len(y) / SR
     y_h, y_p = librosa.effects.hpss(y)
@@ -609,12 +651,17 @@ def analyze(path):
     # 음악이 실제로 끝나는 때: 끝의 무음·잡음 꼬리에는 노트를 두지 않는다
     sound_start, sound_end = sound_bounds(rms)
 
-    fine, fine_bpm = track_fine_beats(onset, duration)
-    fine = refine_beats(fine, pb)
-    # 기본 걸음 = 마르카토 박 둘 중 센 쪽 (저음 + 타격)
-    phase = pick_phase(fine, lambda t: strength_at(hit, t) + strength_at(bass, t, 0.05), 2)
-    pulses = fine[phase::2]
-    # 마디 첫 박(2/4 한 마디 = 걸음 둘): 저음이 센 쪽
+    if meter == 3:
+        fine, fine_bpm = track_vals_beats(onset, duration)
+        fine = refine_beats(fine, pb)
+        pulses = fine[vals_downbeats([strength_at(bass, t, 0.05) for t in fine])]
+    else:
+        fine, fine_bpm = track_fine_beats(onset, duration)
+        fine = refine_beats(fine, pb)
+        # 기본 걸음 = 마르카토 박 둘 중 센 쪽 (저음 + 타격)
+        phase = pick_phase(fine, lambda t: strength_at(hit, t) + strength_at(bass, t, 0.05), 2)
+        pulses = fine[phase::2]
+    # 마디 첫 박(2/4 한 마디 = 걸음 둘): 저음이 센 쪽. 발스는 걸음마다 마디 첫 박이고, 이 값은 두 마디씩 묶는 데만 쓴다
     bar_phase = pick_phase(pulses, lambda t: strength_at(bass, t, 0.05), 2)
 
     return {
@@ -634,9 +681,32 @@ def analyze(path):
         "pulses": pulses,
         "fine": fine,
         "bar_phase": bar_phase,
+        "meter": meter,
         "bpm": 60.0 / float(np.median(np.diff(pulses))),
         "fine_bpm": fine_bpm,
     }
+
+
+def is_bar_start(a, j):
+    """걸음 j 가 마디 첫 박인지. 발스는 걸음 하나가 한 마디라 늘 그렇다"""
+    return a.get("meter", 2) == 3 or (j - a["bar_phase"]) % 2 == 0
+
+
+def vals_slots(a, j):
+    """발스 걸음 j(한 마디)의 세 칸 시각: 마디 첫 박과 그 뒤에 실제로 찾은 두 박. 마디가 짧아 없는 박은 None
+    (한 박 길거나 짧은 마디는 박 추적이 어긋났거나 음악이 멈칫한 곳이다. 긴 마디의 남는 박은 쉰다)"""
+    fine, pulses = a["fine"], a["pulses"]
+    out = [float(pulses[j]), None, None]
+    if j + 1 < len(pulses):
+        i = int(np.argmin(np.abs(fine - pulses[j])))
+        for q in (1, 2):
+            if i + q < len(fine) and fine[i + q] < pulses[j + 1] - 1e-6:
+                out[q] = float(fine[i + q])
+    return out
+
+
+def bar_starts(a):
+    return a["pulses"] if a.get("meter", 2) == 3 else a["pulses"][a["bar_phase"]::2]
 
 
 # ── 박자 채보 ────────────────────────────────────────────────
@@ -648,7 +718,7 @@ def beat_steps(a, extras=True):
     skip_next_pulse = False
     for i, p in enumerate(pulses):
         d = (pulses[i + 1] - p) if i + 1 < len(pulses) else (p - pulses[i - 1])
-        accent = (i - a["bar_phase"]) % 2 == 0
+        accent = is_bar_start(a, i)
         sp = strength_at(hit, p)
         quiet = mean_at(rms, p - d / 4, p + d / 4) < 0.12
         if skip_next_pulse:
@@ -658,6 +728,11 @@ def beat_steps(a, extras=True):
         if not extras or i + 1 >= len(pulses):
             continue
         sn = strength_at(hit, pulses[i + 1])
+        if a.get("meter", 2) == 3:  # 발스: 둘째 박과 셋째 박 가운데 센 쪽 하나
+            s, t = max(((strength_at(hit, t), -t) for t in vals_slots(a, i)[1:] if t is not None), default=(0.0, 0.0))
+            if s >= HALF_MIN and s >= HALF_REL * (sp + sn) / 2:
+                steps.append((-t, "h", False))
+            continue
         s25 = strength_at(hit, p + d * 0.25, 0.025)
         s50 = strength_at(hit, p + d * 0.5)
         s75 = strength_at(hit, p + d * 0.75, 0.025)
@@ -709,22 +784,28 @@ GHOST_MIN = 0.20                 # 8분·16분·싱커 노트 자리의 어택�
 REPEAT_RHYTHM_SIM = 0.75        # 반복 맞춤: 어택 짜임도 이만큼 닮아야 같은 대목 (화성만 같고 편곡이 다른 곳은 빼고)
 
 
-def _bar_patterns():
+# 발스: 걸음 하나 = 한 마디 = 4분음표 세 칸(쿵-짝-짝). 두 마디씩 묶어 고른다
+VALS_PATTERNS = {"x..": 0.0, "xx.": 0.0, "x.x": 0.0, "xxx": -0.15, ".x.": 0.0, "..x": 0.0, ".xx": 0.0, "...": 0.0}
+VALS_SLOT_COST = (0.20, 0.85, 0.85)  # "하나-셋"·"하나-둘"·"하나-둘-셋"이 섞이게 고른 값 (발스 네 곡에서 비교, 2026-12-26)
+
+
+def _bar_patterns(half=HALF_PATTERNS):
     pats = []
-    for h1, c1 in HALF_PATTERNS.items():
-        for h2, c2 in HALF_PATTERNS.items():
+    for h1, c1 in half.items():
+        for h2, c2 in half.items():
             pats.append((h1 + h2, c1 + c2))
-    return pats
+    mask = np.array([[ch == "x" for ch in p] for p, _ in pats], dtype=float)
+    return pats, mask, np.array([c for _, c in pats])
 
 
-BAR_PATTERNS = _bar_patterns()
-_PAT_MASK = np.array([[ch == "x" for ch in p] for p, _ in BAR_PATTERNS], dtype=float)
-_PAT_PRIOR = np.array([c for _, c in BAR_PATTERNS])
+BAR_PATTERNS, _PAT_MASK, _PAT_PRIOR = _bar_patterns()
+_VALS_BARS = _bar_patterns(VALS_PATTERNS)
 
 
 def hard_bars(a):
     """마디마다 칸 여덟 개의 시각·세기(근처 걸음 세기 대비)와 화성"""
     pb, rms, pulses, bp = a["pb"], a["rms"], a["pulses"], a["bar_phase"]
+    nq = 3 if a.get("meter", 2) == 3 else 4  # 걸음 하나를 나눈 칸 수
     n = len(pulses)
     sp_all = np.array([strength_at(pb, p) for p in pulses])
     d_med = float(np.median(np.diff(pulses)))
@@ -748,17 +829,21 @@ def hard_bars(a):
             ok = 0 <= j < n - 1 or (j == n - 1)
             local = max(0.3, float(np.median(sp_all[max(0, j - 8):j + 9]))) if 0 <= j < n else 1.0
             quiet = 0 <= j < n and strength_at(a["hit"], t0) < PAUSE_STRENGTH and mean_at(rms, t0 - (t1 - t0) / 4, t0 + (t1 - t0) / 4) < 0.12
-            for q in range(4):
-                t = t0 + (t1 - t0) * q / 4
+            beats = vals_slots(a, j) if nq == 3 and 0 <= j < n else None
+            for q in range(nq):
+                t = t0 + (t1 - t0) * q / nq
+                missing = beats is not None and beats[q] is None
+                if beats is not None and not missing:
+                    t = beats[q]
                 times.append(t)
-                inside = 0 <= j < n and (q == 0 or j < n - 1) and t < a["duration"] - 0.2
+                inside = 0 <= j < n and (q == 0 or j < n - 1) and t < a["duration"] - 0.2 and not missing
                 # 들림 판정은 붙인 뒤(beat_steps_hard 의 keep_audible)에 한다. 칸 valid 를 낮추면 되풀이 맞춤으로 이웃 마디 리듬형까지 흔들려 들리는 노트가 빠진다
                 valid.append(bool(inside))
                 e = strength_at(pb, t, 0.025) / local if inside else 0.0
                 if q == 0 and quiet:
                     e = 0.0
                 ev.append(e)
-                accent.append(q == 0 and h == 0)
+                accent.append(q == 0 and (h == 0 or nq == 3))
         # 화성: 걸음마다 크로마 평균 (되풀이 찾기)
         vs = []
         for h in range(2):
@@ -787,11 +872,14 @@ def beat_steps_hard(a, bias=0.0):
     bars = a["_bars"]
     if not bars:
         return []
-    cost = np.array(SLOT_COST * 2) - bias * np.array([0, 1, 1, 1] * 2)
-    E = np.array([b["ev"] for b in bars])                      # 마디 × 8
+    vals = a.get("meter", 2) == 3
+    nq = 3 if vals else 4
+    patterns, mask, prior = _VALS_BARS if vals else (BAR_PATTERNS, _PAT_MASK, _PAT_PRIOR)
+    cost = np.array((VALS_SLOT_COST if vals else SLOT_COST) * 2) - bias * np.array(([0] + [1] * (nq - 1)) * 2)
+    E = np.array([b["ev"] for b in bars])                      # 마디 × 8 (발스 6)
     V = np.array([b["valid"] for b in bars])
-    own = (E - cost) @ _PAT_MASK.T + _PAT_PRIOR                 # 마디 × 리듬형
-    own -= 100.0 * ((~V).astype(float) @ _PAT_MASK.T)           # 곡 밖 칸은 딛지 않는다
+    own = (E - cost) @ mask.T + prior                 # 마디 × 리듬형
+    own -= 100.0 * ((~V).astype(float) @ mask.T)           # 곡 밖 칸은 딛지 않는다
     # 되풀이 맞춤
     C = np.array([b["chroma"] for b in bars])
     S = C @ C.T
@@ -813,11 +901,13 @@ def beat_steps_hard(a, bias=0.0):
 
     steps = []
     for b, ci in zip(bars, choice):
-        pat = BAR_PATTERNS[ci][0]
+        pat = patterns[ci][0]
         for k, ch in enumerate(pat):
             if not b["valid"][k]:
                 continue
-            q, half = k % 4, pat[(k // 4) * 4:(k // 4) * 4 + 4]
+            q, half = k % nq, pat[(k // nq) * nq:(k // nq) * nq + nq]
+            if vals and q:
+                q = 2  # 발스의 둘째·셋째 박은 종류 h
             if in_var(b["times"][k]):
                 # 바리아시온: 16분 칸을 모두 딛는다 (0.11초 안팎의 실제 음 줄기를 절반 빠르기로)
                 steps.append((b["times"][k], "p" if q == 0 else "h" if q == 2 else "q", b["accent"][k]))
@@ -834,7 +924,7 @@ def beat_steps_hard(a, bias=0.0):
             else:
                 kind = "s" if q == 3 and half in ("x..x", "...x") else "q"
             steps.append((b["times"][k], kind, b["accent"][k]))
-    sixteenth = float(np.median(np.diff(a["pulses"]))) / 4
+    sixteenth = float(np.median(np.diff(a["pulses"]))) / nq
     return thin_steps(keep_audible(a, snap_steps(steps, a["pb"], sixteenth)))
 
 
@@ -878,7 +968,7 @@ def legacy_hell_steps(a, base):
         if (i > 0 and t - kept[i - 1] < gap) or (i < len(kept) and kept[i] - t < gap):
             continue
         kept.insert(i, t)
-    fine, bars = a["fine"], a["pulses"][a["bar_phase"]::2]
+    fine, bars = a["fine"], bar_starts(a)
     steps = []
     for t in kept:
         i = int(np.clip(np.searchsorted(fine, t) - 1, 0, len(fine) - 2))
@@ -921,7 +1011,7 @@ def hell_notes_attack(a, hard_legacy, jump_new, end):
         kept_src.insert(i, (src, ident))
     keep = [j for j, t in enumerate(kept_t) if t < end]  # cut_tail 과 같다(옛 시각으로)
     kept_t, kept_src = [kept_t[j] for j in keep], [kept_src[j] for j in keep]
-    fine, bars = a["fine"], a["pulses"][a["bar_phase"]::2]
+    fine, bars = a["fine"], bar_starts(a)
     tags = []                                            # 종류·강박은 옛 시각으로(오늘과 같게)
     for t in kept_t:
         i = int(np.clip(np.searchsorted(fine, t) - 1, 0, len(fine) - 2))
@@ -998,8 +1088,13 @@ def _frames(t0, t1):
     return a, b
 
 
+def hold_beats(a):
+    """길게 누르기의 길이(박 수, 긴 것부터). 발스는 한 마디 3박·두 마디 6박"""
+    return (6, 3) if a.get("meter", 2) == 3 else (4, 2)
+
+
 def melody_runs(a):
-    """길게 버티는 멜로디 음 [(점수, 시작초, 끝초, 박 수 2|4)]
+    """길게 버티는 멜로디 음 [(점수, 시작초, 끝초, 박 수 2|4, 발스 3|6)]
     한 박씩 보면서, 같은 음(크로마)이 이어지고 · 세기가 줄지 않고(피아노처럼 꺼지지 않고)
     · 중간에 새 어택이 없으면 '버티는 음'으로 본다"""
     fine = a["fine"]
@@ -1018,7 +1113,7 @@ def melody_runs(a):
             share[i] = float(v.max() / (v.sum() + 1e-9))
             en[i] = float(energy[f0:f1].mean())
         for i in range(nb):
-            for k in (4, 2):
+            for k in hold_beats(a):
                 if i + k > nb:
                     continue
                 seg = range(i, i + k)
@@ -1060,7 +1155,7 @@ def musical_steps(a, bias=0.0):
     cands.sort(reverse=True)
 
     # 골고루: 곡 전체 비율과 프레이즈(4마디 = 걸음 8개)마다 개수를 제한
-    phrase_len = beat * 16
+    phrase_len = beat * 8 * a.get("meter", 2)
     budget = a["duration"] * MELODY_MAX_SHARE
     per_phrase = {}
     chosen = []
@@ -1074,7 +1169,7 @@ def musical_steps(a, bias=0.0):
         if per_phrase.get(ph, 0) >= MELODY_PER_PHRASE:
             continue
         # 앞뒤 멜로디 노트와 최소 한 박은 띄운다 (그 사이 걸음이 들어간다)
-        if any(s < ce + beat * 0.9 and e > cs - beat * 0.9 for cs, ce, _ in chosen):
+        if any(s < ce + beat * MELODY_GAP_BEATS and e > cs - beat * MELODY_GAP_BEATS for cs, ce, _ in chosen):
             continue
         chosen.append((s, e, k))
         per_phrase[ph] = per_phrase.get(ph, 0) + 1
@@ -1086,6 +1181,12 @@ def musical_steps(a, bias=0.0):
         ce2 = nearest_attack(a["hit"], ce, SNAP_MS / 1000) or ce
         snapped.append((cs2, ce2, k) if ce2 - cs2 > beat else (cs, ce, k))
     chosen = sorted(c for c in snapped if audible(a, c[0], melody=True))  # 붙인 뒤에도 소리 없는 시작은 뺀다 (budget·per_phrase 는 그대로)
+    if a.get("meter", 2) == 3:  # 발스는 박이 짧아, 어택에 붙인 뒤 앞 멜로디 노트의 끝과 너무 가까워질 수 있다: 뒤의 것을 뺀다
+        apart = []
+        for c in chosen:
+            if not apart or c[0] - apart[-1][1] >= MIN_GAP_MS / 1000:
+                apart.append(c)
+        chosen = apart
 
     out = []
     base = beat_steps_hard(a, bias) if MUSICAL_BASE == "hard" else beat_steps(a, extras=True)
@@ -1103,10 +1204,10 @@ def musical_steps(a, bias=0.0):
         out.append(st)
     for cs, ce, k in chosen:
         i = nearest_beat(cs)
-        accent = any(abs(cs - p) < 0.03 and (j - a["bar_phase"]) % 2 == 0 for j, p in enumerate(pulses))
+        accent = any(abs(cs - p) < 0.03 and is_bar_start(a, j) for j, p in enumerate(pulses))
         out.append((cs, "m", accent, ce))
     out.sort(key=lambda x: x[0])
-    return out, sum(ce - cs for cs, ce, _ in chosen), {2: sum(1 for c in chosen if c[2] == 2), 4: sum(1 for c in chosen if c[2] == 4)}
+    return out, sum(ce - cs for cs, ce, _ in chosen), {k: sum(1 for c in chosen if c[2] == k) for k in sorted(hold_beats(a))}
 
 
 def check_no_overlap(notes):
@@ -1201,22 +1302,29 @@ def grid_data(a):
     pulses, pb = a["pulses"], a["pb"]
     n = len(pulses)
     d_med = float(np.median(np.diff(pulses)))
+    vals = a.get("meter", 2) == 3
+    nq = 3 if vals else 4
     slots = []
     for j in range(n):
         t0 = pulses[j]
         t1 = pulses[j + 1] if j + 1 < n else pulses[-1] + d_med
-        for q in range(4 if j < n - 1 else 1):  # hard_bars 와 같은 식, 마지막 걸음 박은 q=0 만
-            slots.append([ms(t0 + (t1 - t0) * q / 4), q])
+        for q in range(nq if j < n - 1 else 1):  # hard_bars 와 같은 식, 마지막 걸음 박은 q=0 만
+            if vals:  # 둘째·셋째 박은 2(마르카토 박)로 적는다
+                t = vals_slots(a, j)[q]
+                if t is not None:
+                    slots.append([ms(t), 2 if q else 0])
+                continue
+            slots.append([ms(t0 + (t1 - t0) * q / nq), q])
     fps = SR / HOP
     attacks = []
     for k in range(SNAP_PEAK, len(pb) - SNAP_PEAK):
         e = pb[k]
         if e >= SNAP_MIN and e >= pb[k - SNAP_PEAK:k + SNAP_PEAK + 1].max():
             attacks.append([ms(k / fps), round(float(e), 2)])
-    win_ms = int(round(min(SNAP_MS, 0.3 * d_med / 4 * 1000)))
+    win_ms = int(round(min(SNAP_MS, 0.3 * d_med / nq * 1000)))
     return {"version": 1, "type": "grid",
             "fine": [ms(t) for t in a["fine"]], "pulses": [ms(t) for t in pulses],
-            "bar_phase": int(a["bar_phase"]), "slots": slots, "attacks": attacks,
+            "bar_phase": int(a["bar_phase"]), **({"bar_pulses": 1} if vals else {}), "slots": slots, "attacks": attacks,
             "snap": {"win_ms": win_ms, "near": SNAP_NEAR}}
 
 
@@ -1282,7 +1390,8 @@ def process(path, out_dir, meta, catalog, seen, skip_existing, labels_dir=None):
         print(f"  이미 있음: {sid}")
         return
     t0 = time.time()
-    a = analyze(path)
+    meter = meter_of(info)
+    a = analyze(path, meter=3) if meter == 3 else analyze(path)
     a["variacion"] = parse_ranges((meta.get(sid) or {}).get("variacion"))
     is_hell = bool((meta.get(sid) or {}).get("hell"))
     charts, labels, made = build_charts(a, is_hell)  # 마지막 검사까지 한다. 걸리면 여기서 멈춰 파일을 하나도 쓰지 않는다
@@ -1320,7 +1429,7 @@ def process(path, out_dir, meta, catalog, seen, skip_existing, labels_dir=None):
     print(
         f"  {sid}: 걸음 {a['bpm']:.0f}/분 · 박자 easy {len(beat)}개(기본 {kinds['p']}·반박자 {kinds['h']}·싱커 {kinds['s']})"
         f" · hard {len(beat_hard)}개(8분 {hk['h']}·16분 {hk['q']}·싱커 {hk['s']})"
-        + ("" if is_hell else f" · 종합 {len(musical)}개(길게 2박 {holds[2]}·4박 {holds[4]}, {melody_s:.0f}초)")
+        + ("" if is_hell else f" · 종합 {len(musical)}개(길게 {'·'.join(f'{k}박 {v}' for k, v in holds.items())}, {melody_s:.0f}초)")
         + f" · 난이도 hard {chart_level(beat_hard)}({hard_bias:+.2f})"
         + ("" if is_hell else f" 종합 {chart_level(musical)}({mus_bias:+.2f})")
         + (f" · Hell {len(hell)}개 난이도 {chart_level(hell)}" if hell else "")

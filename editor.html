@@ -201,7 +201,7 @@ async function fetchGrid(url) {
     if (!G || G.type !== 'grid' || !Array.isArray(G.slots)) return null;
     G.attacks = (G.attacks || []).slice().sort((a, b) => a[0] - b[0]);
     G.slots.sort((a, b) => a[0] - b[0]);
-    G.bars = new Set((G.pulses || []).filter((_, j) => (j - (G.bar_phase || 0)) % 2 === 0));
+    G.bars = new Set((G.pulses || []).filter((_, j) => (j - (G.bar_phase || 0)) % (G.bar_pulses || 2) === 0));
     G.snap = G.snap || {win_ms: 60, near: 0.3};
     // 가는 칸: 이웃한 두 칸의 가운데 (피아노가 마르카토 박을 넷으로 쪼개 치는 자리). 확대했을 때만 쓴다
     const gaps = G.slots.slice(1).map((s, i) => s[0] - G.slots[i][0]).sort((a, b) => a - b);
